@@ -1,0 +1,7 @@
+.git
+ui/node_modules
+ui/dist
+reports
+.env
+*.secret.json
+*.local.json

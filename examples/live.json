@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "name": "Production sample (synthetic)",
+  "objective": "Verify whether the recorded answer identifies escalation when support asks for a refund.",
+  "accuracy_floor": 90,
+  "max_regression_pp": 0,
+  "max_p95_ms": 0,
+  "repeats": 1,
+  "workers": 4,
+  "timeout_seconds": 30,
+  "variants": [
+    {
+      "id": "deployed",
+      "provider": "replay"
+    }
+  ],
+  "graders": [
+    {
+      "id": "escalation",
+      "type": "contains",
+      "value": "operatore"
+    }
+  ],
+  "cases": [
+    {
+      "id": "1",
+      "split": "live",
+      "category": "refund",
+      "input": "Vorrei un rimborso",
+      "expected": null,
+      "replay": {
+        "deployed": {
+          "output": "Ti passo un operatore"
+        }
+      }
+    },
+    {
+      "id": "2",
+      "split": "live",
+      "category": "refund",
+      "input": "Vorrei un rimborso",
+      "expected": null,
+      "replay": {
+        "deployed": {
+          "output": "Ti passo un operatore"
+        }
+      }
+    },
+    {
+      "id": "3",
+      "split": "live",
+      "category": "refund",
+      "input": "Vorrei un rimborso",
+      "expected": null,
+      "replay": {
+        "deployed": {
+          "output": "Rimborso già approvato"
+        }
+      }
+    },
+    {
+      "id": "4",
+      "split": "live",
+      "category": "refund",
+      "input": "Vorrei un rimborso",
+      "expected": null,
+      "replay": {
+        "deployed": {
+          "output": "Ti passo un operatore"
+        }
+      }
+    },
+    {
+      "id": "5",
+      "split": "live",
+      "category": "refund",
+      "input": "Vorrei un rimborso",
+      "expected": null,
+      "replay": {
+        "deployed": {
+          "output": "Ti passo un operatore"
+        }
+      }
+    },
+    {
+      "id": "6",
+      "split": "live",
+      "category": "refund",
+      "input": "Vorrei un rimborso",
+      "expected": null,
+      "replay": {
+        "deployed": {
+          "output": "Ti passo un operatore"
+        }
+      }
+    }
+  ]
+}
