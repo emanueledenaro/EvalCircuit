@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
 	"strings"
 )
 
@@ -27,22 +28,28 @@ type Suite struct {
 	Cases             []Case    `json:"cases"`
 }
 type Variant struct {
-	ID        string   `json:"id"`
-	Provider  string   `json:"provider"`
-	Model     string   `json:"model,omitempty"`
-	Prompt    string   `json:"prompt,omitempty"`
-	Endpoint  string   `json:"endpoint,omitempty"`
-	KeyEnv    string   `json:"key_env,omitempty"`
-	MaxTokens int      `json:"max_tokens,omitempty"`
-	InputUSD  *float64 `json:"input_usd_per_million,omitempty"`
-	OutputUSD *float64 `json:"output_usd_per_million,omitempty"`
+	ID             string   `json:"id"`
+	Provider       string   `json:"provider"`
+	Model          string   `json:"model,omitempty"`
+	Prompt         string   `json:"prompt,omitempty"`
+	Endpoint       string   `json:"endpoint,omitempty"`
+	KeyEnv         string   `json:"key_env,omitempty"`
+	MaxTokens      int      `json:"max_tokens,omitempty"`
+	Temperature    *float64 `json:"temperature,omitempty"`
+	TopP           *float64 `json:"top_p,omitempty"`
+	ResponseFormat string   `json:"response_format,omitempty"`
+	InputUSD       *float64 `json:"input_usd_per_million,omitempty"`
+	OutputUSD      *float64 `json:"output_usd_per_million,omitempty"`
 }
 type Grader struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Path   string `json:"path,omitempty"`
-	Value  any    `json:"value,omitempty"`
-	Rubric string `json:"rubric,omitempty"`
+	ID       string         `json:"id"`
+	Type     string         `json:"type"`
+	Path     string         `json:"path,omitempty"`
+	Value    any            `json:"value,omitempty"`
+	Pattern  string         `json:"pattern,omitempty"`
+	Schema   map[string]any `json:"schema,omitempty"`
+	Rubric   string         `json:"rubric,omitempty"`
+	Criteria []string       `json:"criteria,omitempty"`
 }
 type Case struct {
 	ID       string            `json:"id"`
@@ -51,13 +58,16 @@ type Case struct {
 	Critical bool              `json:"critical,omitempty"`
 	Input    any               `json:"input"`
 	Expected any               `json:"expected"`
+	Graders  []Grader          `json:"graders,omitempty"`
 	Replay   map[string]Result `json:"replay,omitempty"`
 }
 type Result struct {
-	Output       any     `json:"output"`
-	InputTokens  *int    `json:"input_tokens,omitempty"`
-	OutputTokens *int    `json:"output_tokens,omitempty"`
-	LatencyMS    float64 `json:"latency_ms,omitempty"`
+	Output        any     `json:"output"`
+	InputTokens   *int    `json:"input_tokens,omitempty"`
+	OutputTokens  *int    `json:"output_tokens,omitempty"`
+	LatencyMS     float64 `json:"latency_ms,omitempty"`
+	ModelResolved string  `json:"model_resolved,omitempty"`
+	StopReason    string  `json:"stop_reason,omitempty"`
 }
 
 func Decode(r io.Reader, dst any) error {
@@ -126,17 +136,8 @@ func Valid(s Suite) error {
 			return NewErrorf(ErrorKindConfig, "invalid or duplicate grader ID: %q", g.ID)
 		}
 		ids[g.ID] = true
-		switch g.Type {
-		case "exact", "field", "contains", "human":
-		case "judge":
-			if s.Judge == nil || g.Rubric == "" {
-				return NewError(ErrorKindConfig, "judge configuration and rubric are required")
-			}
-		default:
-			return NewErrorf(ErrorKindConfig, "unsupported grader type: %s", g.Type)
-		}
-		if g.Type == "field" && !validFieldPointer(g.Path) {
-			return NewErrorf(ErrorKindConfig, "field grader %q requires a valid RFC 6901 JSON pointer starting with /", g.ID)
+		if err := validGrader(g, s.Judge); err != nil {
+			return err
 		}
 	}
 	if s.Judge != nil {
@@ -144,7 +145,7 @@ func Valid(s Suite) error {
 			return NewErrorf(ErrorKindConfig, "invalid judge ID: %q", s.Judge.ID)
 		}
 		if s.Judge.Provider == "replay" {
-			return NewError(ErrorKindConfig, "judge provider must be http or anthropic")
+			return NewError(ErrorKindConfig, "judge provider must be http, anthropic, or openai")
 		}
 		if err := validVariant(*s.Judge); err != nil {
 			return err
@@ -156,11 +157,55 @@ func Valid(s Suite) error {
 			return NewErrorf(ErrorKindConfig, "invalid or duplicate case ID or split: %q", c.ID)
 		}
 		ids[c.ID] = true
+		caseGraderIDs := map[string]bool{}
+		for _, g := range c.Graders {
+			if !validID(g.ID) || caseGraderIDs[g.ID] {
+				return NewErrorf(ErrorKindConfig, "invalid or duplicate per-case grader ID %q in case %q", g.ID, c.ID)
+			}
+			caseGraderIDs[g.ID] = true
+			if err := validGrader(g, s.Judge); err != nil {
+				return err
+			}
+		}
 		for variantID, res := range c.Replay {
 			if !nonNegativeFinite(res.LatencyMS) {
 				return NewErrorf(ErrorKindConfig, "invalid replay latency_ms for case %q variant %q", c.ID, variantID)
 			}
 		}
+	}
+	return nil
+}
+
+func validGrader(g Grader, judge *Variant) error {
+	switch g.Type {
+	case "exact", "contains", "not_contains", "human":
+	case "field":
+		if !validFieldPointer(g.Path) {
+			return NewErrorf(ErrorKindConfig, "field grader %q requires a valid RFC 6901 JSON pointer starting with /", g.ID)
+		}
+	case "regex":
+		pattern := g.Pattern
+		if pattern == "" {
+			if s, ok := g.Value.(string); ok {
+				pattern = s
+			}
+		}
+		if pattern == "" {
+			return NewErrorf(ErrorKindConfig, "regex grader %q requires pattern or string value", g.ID)
+		}
+		if _, err := regexp.Compile(pattern); err != nil {
+			return NewErrorf(ErrorKindConfig, "invalid regex pattern in grader %q: %v", g.ID, err)
+		}
+	case "json_schema":
+		if len(g.Schema) == 0 {
+			return NewErrorf(ErrorKindConfig, "json_schema grader %q requires schema object", g.ID)
+		}
+	case "judge":
+		if judge == nil || (g.Rubric == "" && len(g.Criteria) == 0) {
+			return NewError(ErrorKindConfig, "judge configuration and rubric or criteria are required")
+		}
+	default:
+		return NewErrorf(ErrorKindConfig, "unsupported grader type: %s", g.Type)
 	}
 	return nil
 }
@@ -210,6 +255,15 @@ func validVariant(v Variant) error {
 			return NewErrorf(ErrorKindConfig, "invalid token pricing for %s", v.ID)
 		}
 	}
+	if v.Temperature != nil && !bounded(*v.Temperature, 0, 2) {
+		return NewErrorf(ErrorKindConfig, "temperature must be 0-2 for %s", v.ID)
+	}
+	if v.TopP != nil && !bounded(*v.TopP, 0, 1) {
+		return NewErrorf(ErrorKindConfig, "top_p must be 0-1 for %s", v.ID)
+	}
+	if v.ResponseFormat != "" && v.ResponseFormat != "text" && v.ResponseFormat != "json" {
+		return NewErrorf(ErrorKindConfig, "response_format must be text or json for %s", v.ID)
+	}
 	switch v.Provider {
 	case "replay":
 	case "http":
@@ -219,6 +273,13 @@ func validVariant(v Variant) error {
 	case "anthropic":
 		if v.Model == "" || v.MaxTokens < 1 || v.MaxTokens > 65536 {
 			return NewErrorf(ErrorKindConfig, "model and max_tokens (1-65536) are required for %s", v.ID)
+		}
+	case "openai":
+		if v.Model == "" {
+			return NewErrorf(ErrorKindConfig, "model is required for %s", v.ID)
+		}
+		if v.MaxTokens < 0 || v.MaxTokens > 65536 {
+			return NewErrorf(ErrorKindConfig, "max_tokens must be 0-65536 for %s", v.ID)
 		}
 	default:
 		return NewErrorf(ErrorKindConfig, "unknown provider: %s", v.Provider)

@@ -6,58 +6,76 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
 )
 
+// Provenance records reproducibility metadata for an evaluation report.
+type Provenance struct {
+	EvalCircuitVersion string            `json:"evalcircuit_version"`
+	VCSRevision        string            `json:"vcs_revision,omitempty"`
+	GoVersion          string            `json:"go_version"`
+	ExecutionMode      string            `json:"execution_mode"` // replay | realtime | batch-import | mixed
+	ModelsResolved     map[string]string `json:"models_resolved,omitempty"`
+}
+
 type Trial struct {
-	Variant    string    `json:"variant"`
-	Case       string    `json:"case"`
-	Category   string    `json:"category"`
-	Repeat     int       `json:"repeat"`
-	Passed     bool      `json:"passed"`
-	Critical   bool      `json:"critical"`
-	Error      string    `json:"error,omitempty"`
-	ErrorKind  ErrorKind `json:"error_kind,omitempty"`
-	Grades     []Verdict `json:"grades"`
-	OutputHash string    `json:"output_hash,omitempty"`
-	Output     any       `json:"output,omitempty"`
-	Cost       *float64  `json:"cost_usd,omitempty"`
-	LatencyMS  float64   `json:"latency_ms"`
+	Variant       string    `json:"variant"`
+	Case          string    `json:"case"`
+	Category      string    `json:"category"`
+	Repeat        int       `json:"repeat"`
+	Passed        bool      `json:"passed"`
+	Critical      bool      `json:"critical"`
+	Error         string    `json:"error,omitempty"`
+	ErrorKind     ErrorKind `json:"error_kind,omitempty"`
+	Grades        []Verdict `json:"grades"`
+	OutputHash    string    `json:"output_hash,omitempty"`
+	Output        any       `json:"output,omitempty"`
+	Cost          *float64  `json:"cost_usd,omitempty"`
+	LatencyMS     float64   `json:"latency_ms"`
+	ModelResolved string    `json:"model_resolved,omitempty"`
+	StopReason    string    `json:"stop_reason,omitempty"`
 }
 type Stats struct {
-	Variant          string   `json:"variant"`
-	Provider         string   `json:"provider"`
-	ConfigHash       string   `json:"config_hash"`
-	Total            int      `json:"total"`
-	Correct          int      `json:"correct"`
-	Accuracy         float64  `json:"accuracy"`
-	CriticalFailures int      `json:"critical_failures"`
-	P95MS            float64  `json:"p95_ms"`
-	Cost             *float64 `json:"total_cost_usd"`
-	CostPerCorrect   *float64 `json:"cost_per_correct_usd"`
-	Passed           bool     `json:"passed"`
-	Reasons          []string `json:"reasons"`
+	Variant          string              `json:"variant"`
+	Provider         string              `json:"provider"`
+	ConfigHash       string              `json:"config_hash"`
+	Total            int                 `json:"total"`
+	EffectiveSamples int                 `json:"effective_samples"`
+	ReplayInflation  bool                `json:"replay_inflation,omitempty"`
+	Correct          int                 `json:"correct"`
+	Accuracy         float64             `json:"accuracy"`
+	CI95             *ConfidenceInterval `json:"ci95,omitempty"`
+	CriticalFailures int                 `json:"critical_failures"`
+	P95MS            float64             `json:"p95_ms"`
+	Cost             *float64            `json:"total_cost_usd"`
+	CostPerCorrect   *float64            `json:"cost_per_correct_usd"`
+	Passed           bool                `json:"passed"`
+	Reasons          []string            `json:"reasons"`
 }
 type Report struct {
-	Version              int       `json:"version"`
-	Suite                string    `json:"suite"`
-	Split                string    `json:"split"`
-	DatasetHash          string    `json:"dataset_hash"`
-	GradingHash          string    `json:"grading_hash"`
-	PolicyHash           string    `json:"policy_hash,omitempty"`
-	Timestamp            time.Time `json:"timestamp"`
-	Floor                float64   `json:"floor"`
-	GatePassed           bool      `json:"gate_passed"`
-	FailureKind          ErrorKind `json:"failure_kind,omitempty"`
-	BudgetLimitUSD       *float64  `json:"budget_limit_usd,omitempty"`
-	BudgetGuaranteed     bool      `json:"budget_guaranteed,omitempty"`
-	BudgetGuaranteeNote  string    `json:"budget_guarantee_note,omitempty"`
-	Recommended          string    `json:"recommended,omitempty"`
-	Signature            string    `json:"signature,omitempty"`
-	Stats                []Stats   `json:"stats"`
-	Trials               []Trial   `json:"trials"`
+	Version             int           `json:"version"`
+	Suite               string        `json:"suite"`
+	Split               string        `json:"split"`
+	DatasetHash         string        `json:"dataset_hash"`
+	GradingHash         string        `json:"grading_hash"`
+	PolicyHash          string        `json:"policy_hash,omitempty"`
+	Timestamp           time.Time     `json:"timestamp"`
+	Floor               float64       `json:"floor"`
+	GatePassed          bool          `json:"gate_passed"`
+	FailureKind         ErrorKind     `json:"failure_kind,omitempty"`
+	BudgetLimitUSD      *float64      `json:"budget_limit_usd,omitempty"`
+	BudgetGuaranteed    bool          `json:"budget_guaranteed,omitempty"`
+	BudgetGuaranteeNote string        `json:"budget_guarantee_note,omitempty"`
+	Recommended         string        `json:"recommended,omitempty"`
+	Provenance          *Provenance   `json:"provenance,omitempty"`
+	Diff                []VariantDiff `json:"diff,omitempty"`
+	Signature           string        `json:"signature,omitempty"`
+	Stats               []Stats       `json:"stats"`
+	Trials              []Trial       `json:"trials"`
 }
 type Options struct {
 	BatchResults          map[string]Result
@@ -295,10 +313,12 @@ dispatch:
 		known := true
 		latencies := []float64{}
 		allComplete := true
+		variantTrials := make([]Trial, 0, len(cases)*s.Repeats)
 		for _, t := range rep.Trials {
 			if t.Variant != v.ID {
 				continue
 			}
+			variantTrials = append(variantTrials, t)
 			st.Total++
 			if t.Passed {
 				st.Correct++
@@ -322,6 +342,14 @@ dispatch:
 		}
 		if st.Total > 0 {
 			st.Accuracy = float64(st.Correct) * 100 / float64(st.Total)
+			st.EffectiveSamples, st.ReplayInflation = EffectiveSampleCount(st.Provider, variantTrials)
+			if st.ReplayInflation {
+				// Scale Wilson CI to effective independent samples rather than inflated repeat count.
+				effCorrect := int(math.Round(float64(st.Correct) * float64(st.EffectiveSamples) / float64(st.Total)))
+				st.CI95 = WilsonCI95(effCorrect, st.EffectiveSamples)
+			} else {
+				st.CI95 = WilsonCI95(st.Correct, st.Total)
+			}
 			sort.Float64s(latencies)
 			st.P95MS = latencies[int(math.Ceil(float64(len(latencies))*.95))-1]
 		}
@@ -372,6 +400,11 @@ dispatch:
 		rep.Stats = append(rep.Stats, st)
 	}
 
+	if o.Baseline != nil {
+		rep.Diff = ComputeVariantDiffs(*o.Baseline, rep)
+	}
+	rep.Provenance = buildProvenance(variants, rep.Trials, o.BatchResults != nil)
+
 	if !rep.GatePassed {
 		rep.FailureKind = classifyReportFailure(rep)
 	}
@@ -384,6 +417,53 @@ dispatch:
 		}
 	}
 	return rep, nil
+}
+
+func buildProvenance(variants []Variant, trials []Trial, isBatch bool) *Provenance {
+	mode := "replay"
+	if isBatch {
+		mode = "batch-import"
+	} else {
+		hasReplay, hasLive := false, false
+		for _, v := range variants {
+			if v.Provider == "replay" {
+				hasReplay = true
+			} else {
+				hasLive = true
+			}
+		}
+		switch {
+		case hasLive && hasReplay:
+			mode = "mixed"
+		case hasLive:
+			mode = "realtime"
+		}
+	}
+	models := map[string]string{}
+	for _, t := range trials {
+		if t.ModelResolved != "" {
+			models[t.Variant] = t.ModelResolved
+		}
+	}
+	var rev string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				rev = setting.Value
+				break
+			}
+		}
+	}
+	p := &Provenance{
+		EvalCircuitVersion: "0.2.0",
+		VCSRevision:        rev,
+		GoVersion:          runtime.Version(),
+		ExecutionMode:      mode,
+	}
+	if len(models) > 0 {
+		p.ModelsResolved = models
+	}
+	return p
 }
 
 func classifyReportFailure(rep Report) ErrorKind {
@@ -445,6 +525,8 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
 		return t
 	}
 	t.LatencyMS = a.LatencyMS
+	t.ModelResolved = a.ModelResolved
+	t.StopReason = a.StopReason
 	outHash, err := HashJSON(a.Output)
 	if err != nil {
 		t.Error = err.Error()
@@ -457,7 +539,10 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
 	}
 	t.Cost = Cost(j.v, a)
 	t.Passed = true
-	for _, g := range s.Graders {
+	allGraders := make([]Grader, 0, len(s.Graders)+len(j.c.Graders))
+	allGraders = append(allGraders, s.Graders...)
+	allGraders = append(allGraders, j.c.Graders...)
+	for _, g := range allGraders {
 		v := Grade(ctx, r, s, g, j.c, a, o.Reviews, Key(j.v.ID, j.c.ID, j.n))
 		if g.Type == "judge" {
 			if t.Cost != nil && v.Cost != nil {

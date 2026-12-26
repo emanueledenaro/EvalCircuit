@@ -292,110 +292,19 @@ func sanitizeTransportError(err error) string {
 	return err.Error()
 }
 
-// Call invokes the configured variant provider for case c.
+// Call invokes the configured variant provider via the registered Provider adapter.
 func (r Runner) Call(ctx context.Context, v Variant, c Case) (Result, error) {
-	start := time.Now()
 	if err := ctx.Err(); err != nil {
 		return Result{}, WrapError(ErrorKindCancelled, fmt.Sprintf("call cancelled: %v", err), err)
 	}
-	if v.Provider == "replay" {
-		a, ok := c.Replay[v.ID]
-		if !ok {
-			return Result{}, NewErrorf(ErrorKindConfig, "missing replay record for variant %q case %q", v.ID, c.ID)
-		}
-		return a, nil
-	}
-	if !r.AllowNetwork {
+	if v.Provider != "replay" && !r.AllowNetwork {
 		return Result{}, NewError(ErrorKindSecurityBlocked, "network disabled: pass --allow-network")
 	}
-	headers := map[string]string{}
-	switch v.Provider {
-	case "http":
-		targetURL, err := url.Parse(v.Endpoint)
-		if err != nil {
-			return Result{}, NewError(ErrorKindSecurityBlocked, "invalid endpoint URL")
-		}
-		if r.Policy == nil {
-			return Result{}, NewError(ErrorKindSecurityBlocked, "network policy is not configured")
-		}
-		if err := r.Policy.AuthorizeURL(targetURL); err != nil {
-			return Result{}, WrapError(ErrorKindSecurityBlocked, err.Error(), err)
-		}
-		if v.KeyEnv != "" {
-			if r.Credentials == nil {
-				return Result{}, NewError(ErrorKindSecurityBlocked, "credential resolver is not configured")
-			}
-			key, err := r.Credentials.Resolve(ctx, v.ID, v.Provider, v.KeyEnv, targetURL)
-			if err != nil {
-				return Result{}, classifyCredentialError(err)
-			}
-			if key != "" {
-				headers["Authorization"] = "Bearer " + key
-			}
-		}
-		b, err := r.request(ctx, v.Endpoint, map[string]any{
-			"input":   c.Input,
-			"prompt":  v.Prompt,
-			"model":   v.Model,
-			"case_id": c.ID,
-		}, headers)
-		if err != nil {
-			return Result{}, err
-		}
-		a, err := decodeHTTPTargetResult(b)
-		if err != nil {
-			return Result{}, err
-		}
-		a.LatencyMS = float64(time.Since(start).Microseconds()) / 1000
-		return a, nil
-
-	case "anthropic":
-		endpoint := defaultAnthropicURL
-		if v.Endpoint != "" {
-			endpoint = v.Endpoint
-		}
-		targetURL, err := url.Parse(endpoint)
-		if err != nil {
-			return Result{}, NewError(ErrorKindSecurityBlocked, "invalid Anthropic endpoint URL")
-		}
-		if r.Policy == nil {
-			return Result{}, NewError(ErrorKindSecurityBlocked, "network policy is not configured")
-		}
-		if err := r.Policy.AuthorizeURL(targetURL); err != nil {
-			return Result{}, WrapError(ErrorKindSecurityBlocked, err.Error(), err)
-		}
-		if r.Credentials == nil {
-			return Result{}, NewError(ErrorKindSecurityBlocked, "credential resolver is not configured")
-		}
-		key, err := r.Credentials.Resolve(ctx, v.ID, v.Provider, v.KeyEnv, targetURL)
-		if err != nil {
-			return Result{}, classifyCredentialError(err)
-		}
-		headers["x-api-key"] = key
-		headers["anthropic-version"] = "2023-06-01"
-		input, err := FormatValue(c.Input)
-		if err != nil {
-			return Result{}, err
-		}
-		payload := map[string]any{
-			"model":      v.Model,
-			"max_tokens": v.MaxTokens,
-			"messages":   []map[string]string{{"role": "user", "content": input}},
-		}
-		if v.Prompt != "" {
-			payload["system"] = v.Prompt
-		}
-		b, err := r.request(ctx, endpoint, payload, headers)
-		if err != nil {
-			return Result{}, err
-		}
-		a, err := ParseAnthropic(b)
-		a.LatencyMS = float64(time.Since(start).Microseconds()) / 1000
-		return a, err
-
-	default:
+	p, ok := defaultProviders[v.Provider]
+	if !ok {
 		return Result{}, NewErrorf(ErrorKindConfig, "unknown provider: %s", v.Provider)
 	}
+	return p.Call(ctx, r, v, c)
 }
 
 func classifyCredentialError(err error) error {
@@ -477,8 +386,14 @@ func parseNonNegFloat(v any) (float64, error) {
 	return f, nil
 }
 
+// ParseAnthropic parses an Anthropic Messages API JSON response with auto format decoding.
 func ParseAnthropic(b []byte) (Result, error) {
+	return parseAnthropicWithFormat(b, "")
+}
+
+func parseAnthropicWithFormat(b []byte, responseFormat string) (Result, error) {
 	var a struct {
+		Model   string `json:"model"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -506,19 +421,16 @@ func ParseAnthropic(b []byte) (Result, error) {
 	if text.Len() == 0 {
 		return Result{}, NewError(ErrorKindProvider, "Anthropic response contained no text output")
 	}
-	var out any = text.String()
-	d := json.NewDecoder(strings.NewReader(text.String()))
-	d.UseNumber()
-	var parsed any
-	if d.Decode(&parsed) == nil {
-		var extra any
-		if d.Decode(&extra) == io.EOF {
-			out = parsed
-		}
-	}
+	out := parseModelOutput(text.String(), responseFormat)
 	// Cache rates are separate; do not pretend uncached-token pricing covers cached requests.
 	if a.Usage.CacheRead > 0 || a.Usage.CacheWrite > 0 {
 		a.Usage.Input = nil
 	}
-	return Result{Output: out, InputTokens: a.Usage.Input, OutputTokens: a.Usage.Output}, nil
+	return Result{
+		Output:        out,
+		InputTokens:   a.Usage.Input,
+		OutputTokens:  a.Usage.Output,
+		ModelResolved: a.Model,
+		StopReason:    a.Stop,
+	}, nil
 }
