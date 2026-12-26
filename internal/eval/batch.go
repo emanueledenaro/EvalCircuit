@@ -2,25 +2,39 @@ package eval
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 )
+
+// BatchCustomID returns a stable, Anthropic-safe custom_id derived from the logical
+// (variantID, caseID, repeat) tuple rather than slice positions.
+func BatchCustomID(variantID, caseID string, repeat int) string {
+	payload, _ := json.Marshal([]any{"evalcircuit-batch-v1", variantID, caseID, repeat})
+	sum := sha256.Sum256(payload)
+	return "ec-" + hex.EncodeToString(sum[:12])
+}
 
 // Export only: no network or spending. The provider returns a JSONL result for each custom ID.
 func BatchPayload(s Suite, split, variant string) (map[string]any, error) {
 	if e := Valid(s); e != nil {
 		return nil, e
 	}
+	if split != "all" && split != "dev" && split != "holdout" && split != "live" {
+		return nil, NewErrorf(ErrorKindConfig, "invalid split: %s", split)
+	}
 	var requests []map[string]any
-	for vi, v := range s.Variants {
+	seen := map[string]bool{}
+	for _, v := range s.Variants {
 		if variant != "" && v.ID != variant {
 			continue
 		}
 		if v.Provider != "anthropic" {
 			continue
 		}
-		for ci, c := range s.Cases {
+		for _, c := range s.Cases {
 			if c.Split != split && !(split == "all" && c.Split != "live") {
 				continue
 			}
@@ -29,28 +43,56 @@ func BatchPayload(s Suite, split, variant string) (map[string]any, error) {
 				return nil, WrapError(ErrorKindExecution, fmt.Sprintf("marshal batch input for case %s: %v", c.ID, err), err)
 			}
 			for n := 1; n <= s.Repeats; n++ {
-				p := map[string]any{"model": v.Model, "max_tokens": v.MaxTokens, "messages": []map[string]string{{"role": "user", "content": input}}}
+				id := BatchCustomID(v.ID, c.ID, n)
+				if seen[id] {
+					return nil, NewErrorf(ErrorKindIntegrity, "duplicate batch custom_id collision: %s", id)
+				}
+				seen[id] = true
+				p := map[string]any{
+					"model":      v.Model,
+					"max_tokens": v.MaxTokens,
+					"messages":   []map[string]string{{"role": "user", "content": input}},
+				}
 				if v.Prompt != "" {
 					p["system"] = v.Prompt
 				}
-				requests = append(requests, map[string]any{"custom_id": fmt.Sprintf("v%d-c%d-r%d", vi, ci, n), "params": p})
+				requests = append(requests, map[string]any{
+					"custom_id": id,
+					"params":    p,
+				})
 			}
 		}
 	}
 	if len(requests) == 0 {
-		return nil, fmt.Errorf("nessuna richiesta Anthropic nello split")
+		return nil, NewError(ErrorKindConfig, "no Anthropic requests in split")
 	}
 	return map[string]any{"requests": requests}, nil
 }
 
-// ImportBatchResults maps provider custom IDs back to case/variant/repetition.
+// ImportBatchResults maps stable provider custom IDs back to logical case/variant/repeat keys.
+// Reordering suite variants or cases between export and import preserves exact association.
 // Missing or non-successful rows remain absent and fail the run.
 func ImportBatchResults(r io.Reader, s Suite) (map[string]Result, error) {
+	if err := Valid(s); err != nil {
+		return nil, err
+	}
+	validIDs := make(map[string]string, len(s.Variants)*len(s.Cases)*s.Repeats)
+	for _, v := range s.Variants {
+		for _, c := range s.Cases {
+			for n := 1; n <= s.Repeats; n++ {
+				validIDs[BatchCustomID(v.ID, c.ID, n)] = Key(v.ID, c.ID, n)
+			}
+		}
+	}
 	scan := bufio.NewScanner(r)
 	scan.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	out := map[string]Result{}
 	seen := map[string]bool{}
 	for scan.Scan() {
+		line := scan.Bytes()
+		if len(line) == 0 {
+			continue
+		}
 		var row struct {
 			ID     string `json:"custom_id"`
 			Result struct {
@@ -58,16 +100,15 @@ func ImportBatchResults(r io.Reader, s Suite) (map[string]Result, error) {
 				Message json.RawMessage `json:"message"`
 			} `json:"result"`
 		}
-		if e := json.Unmarshal(scan.Bytes(), &row); e != nil {
-			return nil, e
+		if e := json.Unmarshal(line, &row); e != nil {
+			return nil, WrapError(ErrorKindExecution, fmt.Sprintf("invalid batch JSONL line: %v", e), e)
 		}
-		var v, c, n int
-		if _, e := fmt.Sscanf(row.ID, "v%d-c%d-r%d", &v, &c, &n); e != nil || row.ID != fmt.Sprintf("v%d-c%d-r%d", v, c, n) || v < 0 || c < 0 || v >= len(s.Variants) || c >= len(s.Cases) || n < 1 || n > s.Repeats {
-			return nil, fmt.Errorf("batch custom ID non valido: %s", row.ID)
+		key, ok := validIDs[row.ID]
+		if !ok {
+			return nil, NewErrorf(ErrorKindIntegrity, "unknown or mismatched batch custom_id: %s", row.ID)
 		}
-		key := Key(s.Variants[v].ID, s.Cases[c].ID, n)
 		if seen[key] {
-			return nil, fmt.Errorf("batch ID duplicato")
+			return nil, NewErrorf(ErrorKindIntegrity, "duplicate batch custom_id: %s", row.ID)
 		}
 		seen[key] = true
 		if row.Result.Type == "succeeded" {
@@ -77,5 +118,8 @@ func ImportBatchResults(r io.Reader, s Suite) (map[string]Result, error) {
 			}
 		}
 	}
-	return out, scan.Err()
+	if err := scan.Err(); err != nil {
+		return nil, WrapError(ErrorKindExecution, fmt.Sprintf("read batch JSONL: %v", err), err)
+	}
+	return out, nil
 }
