@@ -178,3 +178,32 @@ func TestCLI_CalibrateAndBatchSubcommands(t *testing.T) {
 		t.Fatalf("expected exit 1 for replay batch export, got %d", code)
 	}
 }
+
+func TestCLI_StoreOTelHistoryDriftAndCheckDataset(t *testing.T) {
+	dir := t.TempDir()
+	storeDir := filepath.Join(dir, "store")
+	otelPath := filepath.Join(dir, "otel.json")
+	if code := execute([]string{"check-dataset", "--config", "../../examples/orders.json"}); code != 0 {
+		t.Fatalf("check-dataset failed: %d", code)
+	}
+	// Run twice into the same store directory so drift has >=2 entries.
+	for i := 0; i < 2; i++ {
+		if code := execute([]string{
+			"run", "--config", "../../examples/orders.json", "--split", "holdout",
+			"--variant", "candidate", "--store-dir", storeDir, "--otel-out", otelPath,
+			"--out", filepath.Join(dir, "r.json"),
+		}); code != 0 {
+			t.Fatalf("run %d with store/otel failed: %d", i, code)
+		}
+	}
+	if _, err := os.Stat(otelPath); err != nil {
+		t.Fatalf("expected OTLP export file: %v", err)
+	}
+	histPath := filepath.Join(dir, "history.json")
+	if code := execute([]string{"history", "--store-dir", storeDir, "--out", histPath}); code != 0 {
+		t.Fatalf("history failed: %d", code)
+	}
+	if code := execute([]string{"drift", "--store-dir", storeDir, "--variant", "candidate", "--out", filepath.Join(dir, "drift.json")}); code != 0 {
+		t.Fatalf("expected no drift across identical runs, got %d", code)
+	}
+}

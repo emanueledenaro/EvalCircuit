@@ -6,6 +6,8 @@ import (
 	"evalcircuit/internal/eval"
 	"evalcircuit/internal/mcpserver"
 	"evalcircuit/internal/netsec"
+	"evalcircuit/internal/store"
+	"evalcircuit/internal/telemetry"
 	"flag"
 	"fmt"
 	"net/http"
@@ -56,7 +58,7 @@ func main() { os.Exit(execute(os.Args[1:])) }
 
 func execute(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: evalcircuit validate | run | serve | batch | calibrate | mcp")
+		fmt.Fprintln(os.Stderr, "usage: evalcircuit validate | check-dataset | run | serve | batch | calibrate | history | drift | mcp")
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -65,12 +67,18 @@ func execute(args []string) int {
 	switch args[0] {
 	case "validate":
 		return cmdValidate(args[1:])
+	case "check-dataset":
+		return cmdCheckDataset(args[1:])
 	case "run":
 		return cmdRun(ctx, args[1:])
 	case "batch":
 		return cmdBatch(args[1:])
 	case "calibrate":
 		return cmdCalibrate(args[1:])
+	case "history":
+		return cmdHistory(args[1:])
+	case "drift":
+		return cmdDrift(args[1:])
 	case "mcp":
 		return cmdMCP(ctx, args[1:])
 	case "serve":
@@ -193,6 +201,8 @@ func cmdRun(ctx context.Context, args []string) int {
 	signKeyEnv := fs.String("sign-key-env", "", "optional env var holding HMAC key to sign output report")
 	baselineKeyEnv := fs.String("baseline-key-env", "", "optional env var holding HMAC key to verify baseline report")
 	requireSigned := fs.Bool("require-signed-baseline", false, "reject unsigned baseline reports")
+	storeDir := fs.String("store-dir", "", "optional local store directory for run history and dataset versioning")
+	otelOut := fs.String("otel-out", "", "optional path to write redacted OpenTelemetry OTLP/JSON spans and metrics")
 
 	var allowHosts stringSliceFlag
 	var allowCIDRs stringSliceFlag
@@ -322,6 +332,20 @@ func cmdRun(ctx context.Context, args []string) int {
 
 	if err := writeJSONFile(*out, report); err != nil {
 		return failCLI(err)
+	}
+	if *storeDir != "" {
+		st, err := store.Open(*storeDir)
+		if err != nil {
+			return failCLI(err)
+		}
+		if _, err := st.SaveRun(s, report); err != nil {
+			return failCLI(err)
+		}
+	}
+	if *otelOut != "" {
+		if err := telemetry.WriteOTLPJSON(*otelOut, report); err != nil {
+			return failCLI(err)
+		}
 	}
 	if report.BudgetLimitUSD != nil && !report.BudgetGuaranteed && report.BudgetGuaranteeNote != "" {
 		fmt.Fprintf(os.Stderr, "warning: budget cap is best-effort only: %s\n", report.BudgetGuaranteeNote)
