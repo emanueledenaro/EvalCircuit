@@ -1,37 +1,369 @@
-import React,{useEffect,useState} from 'react';
-import {createRoot} from 'react-dom/client';
+import { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { DatasetStep } from './components/DatasetStep';
+import { MethodsStep } from './components/MethodsStep';
+import { ReportStep } from './components/ReportStep';
+import { Report, Suite } from './types';
 import './style.css';
-type Variant={id:string;provider:string;model?:string;prompt?:string;endpoint?:string;key_env?:string;max_tokens?:number;input_usd_per_million?:number;output_usd_per_million?:number}
-type Grader={id:string;type:string;path?:string;value?:unknown;rubric?:string}
-type Case={id:string;split:string;category:string;critical?:boolean;input:unknown;expected:unknown;replay?:Record<string,{output:unknown;input_tokens?:number;output_tokens?:number;latency_ms?:number}>}
-type Suite={version:number;name:string;objective:string;accuracy_floor:number;max_regression_pp:number;max_p95_ms?:number;max_cost_per_correct_usd?:number;repeats:number;workers:number;timeout_seconds:number;variants:Variant[];graders:Grader[];cases:Case[];judge?:Variant}
-type Stat={variant:string;provider:string;accuracy:number;total:number;correct:number;critical_failures:number;p95_ms:number;cost_per_correct_usd:number|null;passed:boolean;reasons:string[]}
-type Trial={variant:string;case:string;repeat:number;passed:boolean;grades:{grader:string;verdict:string;reason?:string}[];error?:string;output_hash?:string}
-type Report={suite:string;split:string;floor:number;gate_passed:boolean;recommended?:string;stats:Stat[];trials:Trial[]}
-const tabs=['Obiettivo','Dataset','Modelli e grader','Risultati','Produzione'];
-const download=(name:string,value:unknown)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
-function JSONEditor({label,value,onChange}:{label:string;value:unknown;onChange:(v:any)=>void}){
- const [raw,setRaw]=useState(JSON.stringify(value,null,2));const [error,setError]=useState('');
- useEffect(()=>{setRaw(JSON.stringify(value,null,2));setError('')},[value]);
- return <label>{label}<textarea className="code" value={raw} onChange={e=>{setRaw(e.target.value);try{const x=JSON.parse(e.target.value);if(!Array.isArray(x))throw Error('Serve un array JSON');onChange(x);setError('')}catch(e){setError((e as Error).message)}}}/>{error&&<span className="error">{error}. La configurazione conserva l'ultimo JSON valido.</span>}</label>
+
+const STEPS = [
+  'Processo',
+  'Criteri',
+  'Dataset',
+  'Metodi',
+  'Confronto',
+  'Report',
+];
+
+function downloadJSON(filename: string, value: unknown) {
+  const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function App(){
- const [s,setS]=useState<Suite|null>(null),[tab,setTab]=useState(0),[report,setReport]=useState<Report|null>(null),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false),[split,setSplit]=useState('holdout');
- useEffect(()=>{fetch('./example.json').then(r=>r.json()).then(setS).catch(()=>setMsg('Impossibile caricare il dataset di esempio'))},[]);
- if(!s)return <main>{msg||'Caricamento…'}</main>;
- const update=(v:Partial<Suite>)=>{setS({...s,...v});setReport(null);setMsg('')};
- const variant=(i:number,v:Partial<Variant>)=>update({variants:s.variants.map((x,j)=>j===i?{...x,...v}:x)});
- const load=async(f:File|undefined,what:'suite'|'report')=>{if(!f)return;try{const v=JSON.parse(await f.text());if(what==='suite'){if(v.version!==1||!Array.isArray(v.cases)||!Array.isArray(v.variants)||!Array.isArray(v.graders))throw Error('Suite non valida');setS(v);setReport(null)}else{if(!Array.isArray(v.stats)||!Array.isArray(v.trials))throw Error('Report non valido');setReport(v);setTab(3)}setMsg('File importato')}catch(e){setMsg((e as Error).message)}};
- const run=async()=>{setBusy(true);setMsg('');try{const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({suite:s,split})});if(!r.ok)throw Error(await r.text());const v=await r.json();setReport(v);setTab(3)}catch(e){setMsg('Esecuzione non disponibile: avvia il server Go locale. '+(e as Error).message)}finally{setBusy(false)}};
- const candidate=s.variants[s.variants.length-1]?.id||'candidate';
- return <div className="shell"><aside><div className="brand"><div className="mark">EC</div><div>EvalCircuit<small>AI QUALITY ENGINE</small></div></div><div className="workspace">WORKSPACE LOCALE</div>{tabs.map((t,i)=><button key={i} className={'nav '+(tab===i?'active':'')} onClick={()=>setTab(i)}><span className="num">{i+1}</span>{t}</button>)}<div className="asidefoot">v0.1 · configurazioni portabili<br/>Nessun servizio cloud obbligatorio</div></aside><main><header><div><span className="eyebrow">EVAL WORKSPACE / {tabs[tab].toUpperCase()}</span><h1>{s.name||'Nuova suite'}</h1><p>{s.objective}</p></div><button className="primary" onClick={()=>download('suite.json',s)}>Esporta suite</button></header>
- <section className="notice"><b>Ambiente di prova.</b> I dati di esempio sono fittizi. Nessuna chiamata a pagamento dalla dashboard. Le esecuzioni reali avvengono tramite CLI con conferma esplicita.</section>
- {msg&&<section role="status" className="notice">{msg}</section>}
- {tab===0&&<><div className="card"><h2>01 Definisci il successo</h2><p>Concorda la qualità minima con chi è responsabile del processo. Parti dal danno di un errore, non dal prezzo del modello.</p><div className="grid"><label>Nome suite<input value={s.name} onChange={e=>update({name:e.target.value})}/></label><label>Obiettivo misurabile<input value={s.objective} onChange={e=>update({objective:e.target.value})}/></label></div><div className="grid triple"><label>Accuracy floor (%)<input type="number" min="0" max="100" value={s.accuracy_floor} onChange={e=>update({accuracy_floor:+e.target.value})}/></label><label>Regressione massima (punti %)<input type="number" min="0" max="100" value={s.max_regression_pp} onChange={e=>update({max_regression_pp:+e.target.value})}/></label><label>Limite P95 (ms; 0 = disattivo)<input type="number" min="0" value={s.max_p95_ms||0} onChange={e=>update({max_p95_ms:+e.target.value})}/></label><label>Costo max / corretto (USD)<input type="number" step="0.0001" min="0" placeholder="Nessun limite" value={s.max_cost_per_correct_usd??''} onChange={e=>update({max_cost_per_correct_usd:e.target.value===''?undefined:+e.target.value})}/></label><label>Ripetizioni per caso<input type="number" min="1" max="20" value={s.repeats} onChange={e=>update({repeats:+e.target.value})}/></label><label>Worker concorrenti<input type="number" min="1" max="32" value={s.workers} onChange={e=>update({workers:+e.target.value})}/></label></div></div><div className="card"><h2>Riprendi una configurazione</h2><input type="file" accept=".json,application/json" onChange={e=>load(e.target.files?.[0],'suite')}/></div></>}
- {tab===1&&<div className="card"><h2>02 Costruisci il dataset</h2><p>Separa i casi di sviluppo (dev) da quelli per la verifica finale (holdout). Inserisci casi limite, risposte attese verificate e criticità.</p><div className="metrics"><span><strong>{s.cases.length}</strong>Casi totali</span><span><strong>{s.cases.filter(c=>c.split==='holdout').length}</strong>Holdout</span><span><strong>{s.cases.filter(c=>c.critical).length}</strong>Critici</span></div><div className="tablewrap"><table><thead><tr><th>ID</th><th>Tipo</th><th>Categoria</th><th>Critico</th></tr></thead><tbody>{s.cases.map((c,i)=><tr key={i}><td>{c.id}</td><td>{c.split}</td><td>{c.category}</td><td>{c.critical?'Sì':'No'}</td></tr>)}</tbody></table></div><JSONEditor label="Dataset JSON (input, expected, replay)" value={s.cases} onChange={v=>update({cases:v})}/><button onClick={()=>update({cases:[...s.cases,{id:'case-'+Date.now(),split:'dev',category:'ordinary',input:'',expected:null}]})}>Aggiungi caso</button></div>}
- {tab===2&&<><div className="card"><h2>03 Confronta varianti</h2><p>Modifica il prompt prima di passare a un modello più costoso. Usa ID stabili per confrontare versioni.</p>{s.variants.map((v,i)=><div className="variant" key={i}><div className="grid"><label>ID variante<input value={v.id} onChange={e=>variant(i,{id:e.target.value})}/></label><label>Adapter<select value={v.provider} onChange={e=>variant(i,{provider:e.target.value})}><option>replay</option><option>http</option><option>anthropic</option></select></label></div><label>Prompt<textarea value={v.prompt||''} onChange={e=>variant(i,{prompt:e.target.value})}/></label>{v.provider!=='replay'&&<div className="grid"><label>Model ID<input value={v.model||''} onChange={e=>variant(i,{model:e.target.value})}/></label><label>Variabile ambiente della chiave<input value={v.key_env||''} onChange={e=>variant(i,{key_env:e.target.value})}/></label>{v.provider==='http'?<label>Endpoint HTTPS<input value={v.endpoint||''} onChange={e=>variant(i,{endpoint:e.target.value})}/></label>:<label>Max output token<input type="number" value={v.max_tokens||1024} onChange={e=>variant(i,{max_tokens:+e.target.value})}/></label>}</div>}<div className="grid"><label>USD / milione token input<input type="number" step=".001" value={v.input_usd_per_million??''} onChange={e=>variant(i,{input_usd_per_million:e.target.value===''?undefined:+e.target.value})}/></label><label>USD / milione token output<input type="number" step=".001" value={v.output_usd_per_million??''} onChange={e=>variant(i,{output_usd_per_million:e.target.value===''?undefined:+e.target.value})}/></label></div><button className="quiet" onClick={()=>update({variants:s.variants.filter((_,j)=>i!==j)})}>Rimuovi</button></div>)}<button onClick={()=>update({variants:[...s.variants,{id:'variant-'+Date.now(),provider:'replay',prompt:''}]})}>Aggiungi variante</button></div><div className="card"><h2>Grader</h2><p>Exact match, campi JSON, keyword, human review e judge LLM con rubrica. Il motore richiede tutti i criteri superati.</p><JSONEditor label="Criteri (exact, field, contains, human, judge)" value={s.graders} onChange={v=>update({graders:v})}/><label>Configurazione judge (facoltativa, JSON)</label><button onClick={()=>update({judge:s.judge?undefined:{id:'judge',provider:'anthropic',model:'',max_tokens:1024,key_env:'ANTHROPIC_API_KEY'}})}>{s.judge?'Disattiva judge':'Aggiungi judge'}</button>{s.judge&&<JSONEditor label="Judge (un solo oggetto nell'array)" value={[s.judge]} onChange={v=>{if(v.length===1)update({judge:v[0]})}}/>}</div></>}
- {tab===3&&<><div className="card"><h2>04 Esegui e misura</h2><div className="actions"><select value={split} onChange={e=>setSplit(e.target.value)}><option>holdout</option><option>dev</option><option>all</option><option>live</option></select><button className="primary" disabled={busy} onClick={run}>{busy?'Valutazione…':'Esegui replay'}</button><label className="file">Importa report<input type="file" accept=".json" onChange={e=>load(e.target.files?.[0],'report')}/></label></div></div>{report&&<><div className="card"><div className="row"><h2>Risultato · {report.split}</h2><span className={report.gate_passed?'pass':'fail'}>{report.gate_passed?'GATE SUPERATO':'GATE BLOCCATO'}</span></div><p>Soglia {report.floor}% · Variante idonea più economica: {report.recommended||'nessuna con costo noto'}</p><div className="tablewrap"><table><thead><tr><th>Variante</th><th>Accuratezza</th><th>Critici falliti</th><th>P95</th><th>Costo/corretto</th><th>Gate</th></tr></thead><tbody>{report.stats.map(v=><tr key={v.variant}><td>{v.variant} <small>{v.provider}</small></td><td><strong>{v.accuracy.toFixed(1)}%</strong><div className="bar"><i style={{width:v.accuracy+'%'}}/></div>{v.correct}/{v.total}</td><td>{v.critical_failures}</td><td>{v.p95_ms.toFixed(0)} ms</td><td>{v.cost_per_correct_usd==null?'N/D':'$'+v.cost_per_correct_usd.toFixed(6)}</td><td className={v.passed?'pass':'fail'}>{v.passed?'PASS':v.reasons.join('; ')}</td></tr>)}</tbody></table></div><button onClick={()=>download('report.json',report)}>Scarica report</button></div><div className="card"><h2>Analisi degli errori</h2>{report.trials.filter(t=>!t.passed).length===0?<p>Nessun errore nel campione.</p>:report.trials.filter(t=>!t.passed).map((t,i)=><div className="failure" key={i}><b>{t.variant} · {t.case} · run {t.repeat}</b><p>{t.error||t.grades.filter(g=>g.verdict!=='correct').map(g=>g.grader+': '+g.verdict+(g.reason?' ('+g.reason+')':'')).join(', ')}</p></div>)}</div></>}</>}
- {tab===4&&<><div className="card"><h2>05 Proteggi la produzione</h2><p>Salva una baseline reale approvata. Il gate termina con codice 2 sotto soglia: rendi obbligatorio lo step nella CI.</p><pre>{'evalcircuit run --config suite.json --split holdout \\\n  --variant '+JSON.stringify(candidate)+' --baseline approved.json \\\n  --require-real --allow-network --out report.json'}</pre><p>Le chiavi sono lette da variabili ambiente. Non inserire mai segreti nel JSON.</p><h3>Monitoraggio e drift</h3><p>Importa output reali anonimizzati con split live e grader basati su rubriche. Campiona in modo ripetibile, rivedi i fallimenti e aggiungili alla suite dopo verifica umana.</p><h3>MCP</h3><pre>{'{ "mcpServers": { "evalcircuit": {\n  "command": "/percorso/evalcircuit",\n  "args": ["mcp"]\n} } }'}</pre><p>L'AI crea e valida la suite, valuta output registrati e genera istruzioni di integrazione. Non può attivare API a pagamento da MCP.</p><button className="primary" onClick={()=>download('suite.json',s)}>Esporta configurazione pronta per revisione</button></div></>}
- <footer><button disabled={tab===0} onClick={()=>setTab(tab-1)}>Indietro</button><button className="primary" onClick={()=>tab<4?setTab(tab+1):download('suite.json',s)}>{tab<4?'Continua':'Esporta suite'}</button></footer></main></div>
+
+function App() {
+  const [suite, setSuite] = useState<Suite | null>(null);
+  const [step, setStep] = useState(0);
+  const [report, setReport] = useState<Report | null>(null);
+  const [baseline, setBaseline] = useState<Report | null>(null);
+  const [split, setSplit] = useState('holdout');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    fetch('./example.json')
+      .then((r) => r.json())
+      .then((data: Suite) => setSuite(data))
+      .catch(() => setMessage('Impossibile caricare il dataset di esempio'));
+  }, []);
+
+  if (!suite) {
+    return <main className="loading">{message || 'Caricamento EvalCircuit…'}</main>;
+  }
+
+  const updateSuite = (patch: Partial<Suite>) => {
+    setSuite((prev) => (prev ? { ...prev, ...patch } : prev));
+    setReport(null);
+    setMessage('');
+  };
+
+  const handleFileImport = async (file: File | undefined, kind: 'suite' | 'report' | 'baseline') => {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (kind === 'suite') {
+        if (
+          parsed.version !== 1 ||
+          !Array.isArray(parsed.cases) ||
+          !Array.isArray(parsed.variants) ||
+          !Array.isArray(parsed.graders)
+        ) {
+          throw new Error('File suite non valido (attesa v1)');
+        }
+        setSuite(parsed as Suite);
+        setReport(null);
+        setMessage('Suite importata correttamente');
+      } else if (kind === 'baseline') {
+        if (!Array.isArray(parsed.stats) || !Array.isArray(parsed.trials)) {
+          throw new Error('File baseline non valido');
+        }
+        setBaseline(parsed as Report);
+        setMessage('Baseline caricata per il confronto');
+      } else {
+        if (!Array.isArray(parsed.stats) || !Array.isArray(parsed.trials)) {
+          throw new Error('File report non valido');
+        }
+        setReport(parsed as Report);
+        setStep(5);
+        setMessage('Report importato');
+      }
+    } catch (err) {
+      setMessage((err as Error).message);
+    }
+  };
+
+  const runReplay = async () => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const res = await fetch('/api/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ suite, split }),
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const nextReport = (await res.json()) as Report;
+      setReport(nextReport);
+      setStep(5);
+    } catch (err) {
+      setMessage(`Esecuzione locale non disponibile: ${(err as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="shell">
+      <aside>
+        <div className="brand">
+          <div className="mark">EC</div>
+          <div>
+            <strong>EvalCircuit</strong>
+            <small>AI QUALITY ENGINE</small>
+          </div>
+        </div>
+        <div className="workspace">FLUSSO GUIDATO</div>
+        {STEPS.map((label, idx) => (
+          <button
+            key={label}
+            className={step === idx ? 'nav active' : 'nav'}
+            onClick={() => setStep(idx)}
+          >
+            <span className="num">{idx + 1}</span>
+            {label}
+          </button>
+        ))}
+        <div className="asidefoot">
+          v0.2 · offline-first
+          <br />
+          Nessun servizio cloud richiesto
+        </div>
+      </aside>
+
+      <main>
+        <header>
+          <div>
+            <span className="eyebrow">
+              STEP {step + 1} / {STEPS.length} · {STEPS[step].toUpperCase()}
+            </span>
+            <h1>{suite.name || 'Nuova suite'}</h1>
+            <p className="muted">{suite.objective}</p>
+          </div>
+          <button className="primary" onClick={() => downloadJSON('suite.json', suite)}>
+            Esporta suite.json
+          </button>
+        </header>
+
+        <section className="banner info">
+          <strong>Modalità sicura.</strong> La dashboard esegue soltanto replay locali e non può
+          chiamare API a pagamento né leggere segreti.
+        </section>
+
+        {message && (
+          <section role="status" className="banner warn">
+            {message}
+          </section>
+        )}
+
+        {step === 0 && (
+          <div className="card">
+            <h2>01 Processo aziendale e risultato atteso</h2>
+            <p className="muted">
+              Parti dal processo reale e dall&apos;impatto di un errore, prima di scegliere modelli o
+              prompt.
+            </p>
+            <div className="grid">
+              <label className="field">
+                <span>Nome suite / processo</span>
+                <input
+                  value={suite.name}
+                  onChange={(e) => updateSuite({ name: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>Obiettivo misurabile</span>
+                <input
+                  value={suite.objective}
+                  onChange={(e) => updateSuite({ objective: e.target.value })}
+                />
+              </label>
+            </div>
+            <div className="divider" />
+            <h3>Riprendi una configurazione esistente</h3>
+            <div className="actions">
+              <label className="file">
+                Importa suite.json
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => handleFileImport(e.target.files?.[0], 'suite')}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {step === 1 && (
+          <div className="card">
+            <h2>02 Criteri di successo e soglie di rilascio</h2>
+            <p className="muted">
+              Le soglie entrano nell&apos;hash della policy: qualsiasi allentamento invalida il
+              confronto con la baseline approvata.
+            </p>
+            <div className="grid triple">
+              <label className="field">
+                <span>Accuracy floor (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={suite.accuracy_floor}
+                  onChange={(e) => updateSuite({ accuracy_floor: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>Regressione max (p.p.)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={suite.max_regression_pp}
+                  onChange={(e) => updateSuite({ max_regression_pp: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>Limite P95 (ms, 0 = off)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={suite.max_p95_ms || 0}
+                  onChange={(e) => updateSuite({ max_p95_ms: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>Costo max / corretto (USD)</span>
+                <input
+                  type="number"
+                  step={0.0001}
+                  min={0}
+                  placeholder="nessun limite"
+                  value={suite.max_cost_per_correct_usd ?? ''}
+                  onChange={(e) =>
+                    updateSuite({
+                      max_cost_per_correct_usd:
+                        e.target.value === '' ? undefined : Number(e.target.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="field">
+                <span>Ripetizioni per caso</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={suite.repeats}
+                  onChange={(e) => updateSuite({ repeats: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>Worker concorrenti</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={32}
+                  value={suite.workers}
+                  onChange={(e) => updateSuite({ workers: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>Timeout richiesta (secondi)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  value={suite.timeout_seconds}
+                  onChange={(e) => updateSuite({ timeout_seconds: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {step === 2 && (
+          <DatasetStep suite={suite} onChange={(cases) => updateSuite({ cases })} />
+        )}
+
+        {step === 3 && <MethodsStep suite={suite} onUpdate={updateSuite} />}
+
+        {step === 4 && (
+          <div className="card">
+            <h2>05 Confronto tra baseline e candidato</h2>
+            <p className="muted">
+              Esegui un replay locale sui casi selezionati oppure importa report reali prodotti
+              dalla CLI per analizzare regressioni per singolo caso.
+            </p>
+            <div className="actions">
+              <select value={split} onChange={(e) => setSplit(e.target.value)}>
+                <option value="holdout">holdout</option>
+                <option value="dev">dev</option>
+                <option value="all">all</option>
+                <option value="live">live</option>
+              </select>
+              <button className="primary" disabled={busy} onClick={runReplay}>
+                {busy ? 'Valutazione in corso…' : 'Esegui replay locale'}
+              </button>
+              <label className="file">
+                Importa baseline.json
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => handleFileImport(e.target.files?.[0], 'baseline')}
+                />
+              </label>
+              <label className="file">
+                Importa report.json
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => handleFileImport(e.target.files?.[0], 'report')}
+                />
+              </label>
+            </div>
+            {baseline && (
+              <div className="item-card">
+                <strong>Baseline caricata:</strong> {baseline.suite} ({baseline.split}) ·{' '}
+                {baseline.stats
+                  .map((st) => `${st.variant} ${st.accuracy.toFixed(1)}%`)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+
+        {step === 5 && (
+          <ReportStep
+            suite={suite}
+            report={report}
+            onDownloadReport={() => report && downloadJSON('report.json', report)}
+            onExportSuite={() => downloadJSON('suite.json', suite)}
+          />
+        )}
+
+        <footer>
+          <button disabled={step === 0} onClick={() => setStep((s) => s - 1)}>
+            Indietro
+          </button>
+          <button
+            className="primary"
+            onClick={() =>
+              step < STEPS.length - 1
+                ? setStep((s) => s + 1)
+                : downloadJSON('suite.json', suite)
+            }
+          >
+            {step < STEPS.length - 1 ? 'Continua' : 'Esporta suite.json'}
+          </button>
+        </footer>
+      </main>
+    </div>
+  );
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+
+createRoot(document.getElementById('root')!).render(<App />);

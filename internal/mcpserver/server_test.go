@@ -1,0 +1,157 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"evalcircuit/internal/eval"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func connectInMemory(t *testing.T) (*mcp.ClientSession, func()) {
+	t.Helper()
+	ctx := context.Background()
+	ct, st := mcp.NewInMemoryTransports()
+	server := BuildServer()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "audit-client", Version: "1.0"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		_ = ss.Close()
+		t.Fatalf("client connect: %v", err)
+	}
+	return cs, func() {
+		_ = cs.Close()
+		_ = ss.Close()
+	}
+}
+
+func callToolJSON(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (map[string]any, bool) {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("CallTool %s error: %v", name, err)
+	}
+	txt := res.Content[0].(*mcp.TextContent).Text
+	var out map[string]any
+	if err := json.Unmarshal([]byte(txt), &out); err != nil {
+		t.Fatalf("CallTool %s invalid JSON (%q): %v", name, txt, err)
+	}
+	return out, res.IsError
+}
+
+func TestMCP_ToolsPromptsResourcesAndAnnotations(t *testing.T) {
+	cs, cleanup := connectInMemory(t)
+	defer cleanup()
+
+	tl, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tl.Tools) < 8 {
+		t.Fatalf("expected 8 tools, got %d", len(tl.Tools))
+	}
+	for _, tool := range tl.Tools {
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Fatalf("tool %s missing ReadOnlyHint annotation", tool.Name)
+		}
+	}
+
+	pl, err := cs.ListPrompts(context.Background(), nil)
+	if err != nil || len(pl.Prompts) == 0 {
+		t.Fatalf("expected prompt registered, got %+v err=%v", pl, err)
+	}
+	rl, err := cs.ListResources(context.Background(), nil)
+	if err != nil || len(rl.Resources) == 0 {
+		t.Fatalf("expected resource registered, got %+v err=%v", rl, err)
+	}
+
+	ordersBytes, err := os.ReadFile("../../examples/orders.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordersJSON := string(ordersBytes)
+
+	// 1) eval_blueprint
+	bp, isErr := callToolJSON(t, cs, "eval_blueprint", nil)
+	if isErr || bp["steps"] == nil {
+		t.Fatalf("eval_blueprint failed: %+v", bp)
+	}
+
+	// 2) validate_suite includes dataset quality
+	val, isErr := callToolJSON(t, cs, "validate_suite", map[string]any{"suite_json": ordersJSON})
+	if isErr || val["valid"] != true || val["dataset_quality"] == nil {
+		t.Fatalf("validate_suite failed: %+v", val)
+	}
+
+	// 3) run_replay works WITHOUT requiring split (defaults to holdout)
+	runOut, isErr := callToolJSON(t, cs, "run_replay", map[string]any{"suite_json": ordersJSON})
+	if isErr || runOut["report"] == nil {
+		t.Fatalf("run_replay without split failed: %+v", runOut)
+	}
+	repRaw, _ := json.Marshal(runOut["report"])
+
+	// 4) diagnose_failures groups failures
+	diag, isErr := callToolJSON(t, cs, "diagnose_failures", map[string]any{"report_json": string(repRaw)})
+	if isErr || diag["failed_trials"].(float64) != 4 {
+		t.Fatalf("diagnose_failures unexpected: %+v", diag)
+	}
+
+	// 5) diff_reports compares baseline and candidate reports
+	diffOut, isErr := callToolJSON(t, cs, "diff_reports", map[string]any{
+		"baseline_report_json":  string(repRaw),
+		"candidate_report_json": string(repRaw),
+	})
+	if isErr || diffOut["diffs"] == nil {
+		t.Fatalf("diff_reports failed: %+v", diffOut)
+	}
+
+	// 6) production_handoff uses actual suite variant ID instead of hardcoded "candidate"
+	customSuite := strings.ReplaceAll(ordersJSON, `"candidate"`, `"prod-v7"`)
+	customSuite = strings.Replace(customSuite, `"baseline"`, `"legacy-v1"`, 1)
+	var parsed map[string]any
+	_ = json.Unmarshal([]byte(customSuite), &parsed)
+	// Fix replay keys in cases by using minimal suite JSON directly.
+	minimal := `{"version":1,"name":"x","objective":"y","accuracy_floor":90,"max_regression_pp":0,"repeats":1,"workers":1,"timeout_seconds":10,"variants":[{"id":"prod-v7","provider":"http","endpoint":"https://svc.example.com","key_env":"svc_tok"}],"graders":[{"id":"exact","type":"exact"}],"cases":[{"id":"c1","split":"holdout","category":"ord","critical":true,"input":"a","expected":"b"}]}`
+	handoff, isErr := callToolJSON(t, cs, "production_handoff", map[string]any{"suite_json": minimal})
+	if isErr {
+		t.Fatalf("production_handoff error: %+v", handoff)
+	}
+	cmdStr, _ := handoff["command"].(string)
+	if !strings.Contains(cmdStr, "--variant prod-v7") || !strings.Contains(cmdStr, "--bind-key svc_tok=") {
+		t.Fatalf("production_handoff did not emit real variant/binding: %q", cmdStr)
+	}
+
+	// 7) run_replay refuses non-replay variant offline
+	if _, isErr := callToolJSON(t, cs, "run_replay", map[string]any{"suite_json": minimal}); !isErr {
+		t.Fatal("expected run_replay to reject non-replay variant")
+	}
+
+	// 8) calibrate_judge works over MCP
+	rep := eval.Report{
+		Version: 1, Suite: "s", Split: "holdout",
+		Trials: []eval.Trial{
+			{Variant: "v", Case: "c1", Repeat: 1, OutputHash: "h1", Grades: []eval.Verdict{{ID: "j", Verdict: "correct"}}},
+			{Variant: "v", Case: "c2", Repeat: 1, OutputHash: "h2", Grades: []eval.Verdict{{ID: "j", Verdict: "incorrect"}}},
+		},
+	}
+	rb, _ := json.Marshal(rep)
+	revs, _ := json.Marshal(map[string]eval.Review{
+		"v/c1/1/j": {Hash: "h1", Verdict: "correct"},
+		"v/c2/1/j": {Hash: "h2", Verdict: "incorrect"},
+	})
+	cal, isErr := callToolJSON(t, cs, "calibrate_judge", map[string]any{
+		"report_json":  string(rb),
+		"judge_id":     "j",
+		"reviews_json": string(revs),
+	})
+	if isErr || cal["tp"].(float64) != 1 || cal["tn"].(float64) != 1 {
+		t.Fatalf("calibrate_judge unexpected: %+v", cal)
+	}
+}
