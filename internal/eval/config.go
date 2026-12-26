@@ -73,31 +73,47 @@ func Decode(r io.Reader, dst any) error {
 	}
 	return nil
 }
-func Hash(v any) string {
-	b, _ := json.Marshal(v)
+// HashJSON marshals v as JSON and returns its SHA-256 hex digest, failing closed on marshal errors.
+func HashJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", WrapError(ErrorKindExecution, fmt.Sprintf("marshal JSON for hash: %v", err), err)
+	}
 	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
+	return hex.EncodeToString(h[:]), nil
 }
+
+// Hash returns the SHA-256 hex digest of v's JSON encoding.
+// If v cannot be marshaled to JSON, it returns a domain-separated non-colliding digest.
+func Hash(v any) string {
+	h, err := HashJSON(v)
+	if err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("evalcircuit:unmarshalable:%T:%v", v, err)))
+		return hex.EncodeToString(sum[:])
+	}
+	return h
+}
+
 func Valid(s Suite) error {
 	if s.Version != 1 || strings.TrimSpace(s.Name) == "" || strings.TrimSpace(s.Objective) == "" {
-		return fmt.Errorf("version 1, nome e obiettivo obbligatori")
+		return NewError(ErrorKindConfig, "version 1, name, and objective are required")
 	}
-	if !bounded(s.Floor, 0, 100) || !bounded(s.MaxRegression, 0, 100) || s.MaxP95MS < 0 || (s.MaxCostPerCorrect != nil && !bounded(*s.MaxCostPerCorrect, 0, 1e9)) {
-		return fmt.Errorf("soglie non valide")
+	if !bounded(s.Floor, 0, 100) || !bounded(s.MaxRegression, 0, 100) || !nonNegativeFinite(s.MaxP95MS) || (s.MaxCostPerCorrect != nil && !bounded(*s.MaxCostPerCorrect, 0, 1e9)) {
+		return NewError(ErrorKindConfig, "invalid thresholds")
 	}
 	if s.Repeats < 1 || s.Repeats > 20 || s.Workers < 1 || s.Workers > 32 || s.TimeoutSeconds < 1 || s.TimeoutSeconds > 600 {
-		return fmt.Errorf("repeats 1-20, workers 1-32, timeout 1-600")
+		return NewError(ErrorKindConfig, "repeats must be 1-20, workers 1-32, timeout_seconds 1-600")
 	}
 	if len(s.Variants) == 0 || len(s.Cases) == 0 || len(s.Graders) == 0 {
-		return fmt.Errorf("servono almeno variante, caso e grader")
+		return NewError(ErrorKindConfig, "at least one variant, case, and grader are required")
 	}
 	if len(s.Cases)*len(s.Variants)*s.Repeats > 100000 {
-		return fmt.Errorf("suite troppo grande")
+		return NewError(ErrorKindConfig, "suite exceeds maximum 100000 trials")
 	}
 	ids := map[string]bool{}
 	for _, v := range s.Variants {
-		if ids[v.ID] || v.ID == "" {
-			return fmt.Errorf("ID variante duplicato o vuoto")
+		if !validID(v.ID) || ids[v.ID] {
+			return NewErrorf(ErrorKindConfig, "invalid or duplicate variant ID: %q", v.ID)
 		}
 		ids[v.ID] = true
 		if err := validVariant(v); err != nil {
@@ -106,26 +122,29 @@ func Valid(s Suite) error {
 	}
 	ids = map[string]bool{}
 	for _, g := range s.Graders {
-		if ids[g.ID] || g.ID == "" {
-			return fmt.Errorf("ID grader duplicato o vuoto")
+		if !validID(g.ID) || ids[g.ID] {
+			return NewErrorf(ErrorKindConfig, "invalid or duplicate grader ID: %q", g.ID)
 		}
 		ids[g.ID] = true
 		switch g.Type {
 		case "exact", "field", "contains", "human":
 		case "judge":
 			if s.Judge == nil || g.Rubric == "" {
-				return fmt.Errorf("judge e rubric necessari")
+				return NewError(ErrorKindConfig, "judge configuration and rubric are required")
 			}
 		default:
-			return fmt.Errorf("grader non supportato: %s", g.Type)
+			return NewErrorf(ErrorKindConfig, "unsupported grader type: %s", g.Type)
 		}
-		if g.Type == "field" && g.Path == "" {
-			return fmt.Errorf("field richiede JSON pointer")
+		if g.Type == "field" && !validFieldPointer(g.Path) {
+			return NewErrorf(ErrorKindConfig, "field grader %q requires a valid RFC 6901 JSON pointer starting with /", g.ID)
 		}
 	}
 	if s.Judge != nil {
+		if s.Judge.ID != "" && !validID(s.Judge.ID) {
+			return NewErrorf(ErrorKindConfig, "invalid judge ID: %q", s.Judge.ID)
+		}
 		if s.Judge.Provider == "replay" {
-			return fmt.Errorf("judge deve essere http o anthropic")
+			return NewError(ErrorKindConfig, "judge provider must be http or anthropic")
 		}
 		if err := validVariant(*s.Judge); err != nil {
 			return err
@@ -133,34 +152,76 @@ func Valid(s Suite) error {
 	}
 	ids = map[string]bool{}
 	for _, c := range s.Cases {
-		if c.ID == "" || ids[c.ID] || (c.Split != "dev" && c.Split != "holdout" && c.Split != "live") {
-			return fmt.Errorf("ID caso duplicato o split non valido: %s", c.ID)
+		if !validID(c.ID) || ids[c.ID] || (c.Split != "dev" && c.Split != "holdout" && c.Split != "live") {
+			return NewErrorf(ErrorKindConfig, "invalid or duplicate case ID or split: %q", c.ID)
 		}
 		ids[c.ID] = true
+		for variantID, res := range c.Replay {
+			if !nonNegativeFinite(res.LatencyMS) {
+				return NewErrorf(ErrorKindConfig, "invalid replay latency_ms for case %q variant %q", c.ID, variantID)
+			}
+		}
 	}
 	return nil
 }
+
 func bounded(x, min, max float64) bool {
 	return !math.IsNaN(x) && !math.IsInf(x, 0) && x >= min && x <= max
 }
+
+func nonNegativeFinite(x float64) bool {
+	return !math.IsNaN(x) && !math.IsInf(x, 0) && x >= 0
+}
+
+// validID checks whether id matches ^[a-zA-Z0-9._:-]{1,128}$.
+func validID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validFieldPointer validates an RFC 6901 JSON Pointer starting with "/".
+func validFieldPointer(path string) bool {
+	if path == "" || path[0] != '/' {
+		return false
+	}
+	for i := 1; i < len(path); i++ {
+		if path[i] == '~' {
+			if i+1 >= len(path) || (path[i+1] != '0' && path[i+1] != '1') {
+				return false
+			}
+			i++
+		}
+	}
+	return true
+}
+
 func validVariant(v Variant) error {
 	for _, p := range []*float64{v.InputUSD, v.OutputUSD} {
 		if p != nil && !bounded(*p, 0, 1e9) {
-			return fmt.Errorf("tariffa invalida per %s", v.ID)
+			return NewErrorf(ErrorKindConfig, "invalid token pricing for %s", v.ID)
 		}
 	}
 	switch v.Provider {
 	case "replay":
 	case "http":
 		if v.Endpoint == "" {
-			return fmt.Errorf("endpoint richiesto per %s", v.ID)
+			return NewErrorf(ErrorKindConfig, "endpoint is required for %s", v.ID)
 		}
 	case "anthropic":
 		if v.Model == "" || v.MaxTokens < 1 || v.MaxTokens > 65536 {
-			return fmt.Errorf("model e max_tokens richiesti per %s", v.ID)
+			return NewErrorf(ErrorKindConfig, "model and max_tokens (1-65536) are required for %s", v.ID)
 		}
 	default:
-		return fmt.Errorf("provider sconosciuto: %s", v.Provider)
+		return NewErrorf(ErrorKindConfig, "unknown provider: %s", v.Provider)
 	}
 	return nil
 }

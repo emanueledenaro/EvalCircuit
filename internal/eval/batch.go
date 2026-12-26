@@ -24,10 +24,9 @@ func BatchPayload(s Suite, split, variant string) (map[string]any, error) {
 			if c.Split != split && !(split == "all" && c.Split != "live") {
 				continue
 			}
-			input, ok := c.Input.(string)
-			if !ok {
-				b, _ := json.Marshal(c.Input)
-				input = string(b)
+			input, err := FormatValue(c.Input)
+			if err != nil {
+				return nil, WrapError(ErrorKindExecution, fmt.Sprintf("marshal batch input for case %s: %v", c.ID, err), err)
 			}
 			for n := 1; n <= s.Repeats; n++ {
 				p := map[string]any{"model": v.Model, "max_tokens": v.MaxTokens, "messages": []map[string]string{{"role": "user", "content": input}}}
