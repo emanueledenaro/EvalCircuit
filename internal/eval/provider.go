@@ -44,15 +44,12 @@ type RunnerOptions struct {
 	BackoffBase  time.Duration
 }
 
-// NewRunner creates a Runner with a fail-closed default network policy.
-// When allow is true, only official Anthropic HTTPS is authorized by default;
-// custom HTTP endpoints require explicit allowlisting via NewRunnerWithOptions.
+// NewRunner creates a Runner with a strictly fail-closed default network policy.
+// Network destinations and credentials require explicit allowlisting via NewRunnerWithOptions.
 func NewRunner(s Suite, allow bool) Runner {
 	var policy netsec.NetworkPolicy
 	if allow {
-		p, err := netsec.NewPolicy(netsec.PolicyConfig{
-			AllowOfficialAnthropic: true,
-		})
+		p, err := netsec.NewPolicy(netsec.PolicyConfig{})
 		if err == nil {
 			policy = p
 		}
@@ -190,6 +187,7 @@ func (r Runner) doOnce(ctx context.Context, endpoint, safeTarget string, bodyByt
 	defer res.Body.Close()
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		msg := fmt.Sprintf("HTTP %d from %s", res.StatusCode, safeTarget)
 		typed := NewError(ErrorKindProvider, msg)
 		if isRetryableStatus(res.StatusCode) {
@@ -300,7 +298,7 @@ func (r Runner) Call(ctx context.Context, v Variant, c Case) (Result, error) {
 	if v.Provider != "replay" && !r.AllowNetwork {
 		return Result{}, NewError(ErrorKindSecurityBlocked, "network disabled: pass --allow-network")
 	}
-	p, ok := defaultProviders[v.Provider]
+	p, ok := getProvider(v.Provider)
 	if !ok {
 		return Result{}, NewErrorf(ErrorKindConfig, "unknown provider: %s", v.Provider)
 	}
@@ -421,7 +419,10 @@ func parseAnthropicWithFormat(b []byte, responseFormat string) (Result, error) {
 	if text.Len() == 0 {
 		return Result{}, NewError(ErrorKindProvider, "Anthropic response contained no text output")
 	}
-	out := parseModelOutput(text.String(), responseFormat)
+	out, err := parseModelOutput(text.String(), responseFormat)
+	if err != nil {
+		return Result{}, err
+	}
 	// Cache rates are separate; do not pretend uncached-token pricing covers cached requests.
 	if a.Usage.CacheRead > 0 || a.Usage.CacheWrite > 0 {
 		a.Usage.Input = nil

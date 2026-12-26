@@ -16,8 +16,9 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - run: go build -buildvcs=false -trimpath -o evalcircuit ./cmd/evalcircuit
       - run: ./evalcircuit validate --config examples/orders.json
+      - run: ./evalcircuit check-dataset --config examples/orders.json
       - run: ./evalcircuit run --config examples/orders.json --split holdout --variant candidate --out candidate.json
-      - run: go test -tags=e2e -race -run TestHarness ./e2e/...
+      - run: go test -tags=e2e -race ./e2e/...
   ui-verify:
     runs-on: ubuntu-latest
     defaults:

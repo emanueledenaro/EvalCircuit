@@ -30,6 +30,7 @@ function App() {
   const [step, setStep] = useState(0);
   const [report, setReport] = useState<Report | null>(null);
   const [baseline, setBaseline] = useState<Report | null>(null);
+  const [authToken, setAuthToken] = useState('');
   const [split, setSplit] = useState('holdout');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -72,7 +73,7 @@ function App() {
           throw new Error('File baseline non valido');
         }
         setBaseline(parsed as Report);
-        setMessage('Baseline caricata per il confronto');
+        setMessage('Baseline caricata: verrà inviata a /api/run per il confronto per caso');
       } else {
         if (!Array.isArray(parsed.stats) || !Array.isArray(parsed.trials)) {
           throw new Error('File report non valido');
@@ -90,10 +91,18 @@ function App() {
     setBusy(true);
     setMessage('');
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken.trim() !== '') {
+        headers.Authorization = `Bearer ${authToken.trim()}`;
+      }
+      const payload: { suite: Suite; split: string; baseline?: Report } = { suite, split };
+      if (baseline) {
+        payload.baseline = baseline;
+      }
       const res = await fetch('/api/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ suite, split }),
+        headers,
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         throw new Error(await res.text());
@@ -326,12 +335,29 @@ function App() {
                 />
               </label>
             </div>
+            <div className="grid" style={{ marginTop: 12 }}>
+              <label className="field">
+                <span>Token Bearer API (solo in memoria, se serve usa --auth-token-env)</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="opzionale su loopback"
+                  value={authToken}
+                  onChange={(e) => setAuthToken(e.target.value)}
+                />
+              </label>
+            </div>
             {baseline && (
-              <div className="item-card">
-                <strong>Baseline caricata:</strong> {baseline.suite} ({baseline.split}) ·{' '}
-                {baseline.stats
-                  .map((st) => `${st.variant} ${st.accuracy.toFixed(1)}%`)
-                  .join(' · ')}
+              <div className="item-card row">
+                <div>
+                  <strong>Baseline attiva per /api/run:</strong> {baseline.suite} ({baseline.split}) ·{' '}
+                  {baseline.stats
+                    .map((st) => `${st.variant} ${st.accuracy.toFixed(1)}%`)
+                    .join(' · ')}
+                </div>
+                <button className="quiet" onClick={() => setBaseline(null)}>
+                  Rimuovi baseline
+                </button>
               </div>
             )}
           </div>

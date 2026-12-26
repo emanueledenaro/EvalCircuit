@@ -64,6 +64,7 @@ type Report struct {
 	GradingHash         string        `json:"grading_hash"`
 	PolicyHash          string        `json:"policy_hash,omitempty"`
 	Timestamp           time.Time     `json:"timestamp"`
+	DurationMS          float64       `json:"duration_ms,omitempty"`
 	Floor               float64       `json:"floor"`
 	GatePassed          bool          `json:"gate_passed"`
 	FailureKind         ErrorKind     `json:"failure_kind,omitempty"`
@@ -102,7 +103,12 @@ type job struct {
 	n int
 }
 
+func isForbiddenLiveGrader(g Grader) bool {
+	return g.Type == "exact" || g.Type == "field" || (g.Type == "contains" && g.Value == nil)
+}
+
 func Run(ctx context.Context, s Suite, o Options) (Report, error) {
+	runStart := time.Now()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -142,8 +148,15 @@ func Run(ctx context.Context, s Suite, o Options) (Report, error) {
 
 	if o.Split == "live" {
 		for _, g := range s.Graders {
-			if g.Type == "exact" || g.Type == "field" || (g.Type == "contains" && g.Value == nil) {
+			if isForbiddenLiveGrader(g) {
 				return Report{}, NewError(ErrorKindConfig, "live split requires rubric/criteria without golden answers")
+			}
+		}
+		for _, c := range cases {
+			for _, g := range c.Graders {
+				if isForbiddenLiveGrader(g) {
+					return Report{}, NewErrorf(ErrorKindConfig, "live split case %q contains golden-answer grader %q", c.ID, g.ID)
+				}
 			}
 		}
 		// Check only the selected variants so a suite containing both replay and live
@@ -179,7 +192,7 @@ func Run(ctx context.Context, s Suite, o Options) (Report, error) {
 		DatasetHash: datasetHash,
 		GradingHash: gradingHash,
 		PolicyHash:  policyHash,
-		Timestamp:   time.Now().UTC(),
+		Timestamp:   runStart.UTC(),
 		Floor:       s.Floor,
 		GatePassed:  true,
 	}
@@ -191,7 +204,7 @@ func Run(ctx context.Context, s Suite, o Options) (Report, error) {
 		if rep.DatasetHash != o.Baseline.DatasetHash || rep.GradingHash != o.Baseline.GradingHash || rep.Split != o.Baseline.Split {
 			return rep, NewError(ErrorKindIntegrity, "baseline incompatible: dataset, graders, repeats, or split changed")
 		}
-		if o.Baseline.PolicyHash != "" && o.Baseline.PolicyHash != rep.PolicyHash {
+		if o.Baseline.PolicyHash != rep.PolicyHash {
 			return rep, NewError(ErrorKindIntegrity, "baseline incompatible: gate policy thresholds changed")
 		}
 	}
@@ -203,14 +216,7 @@ func Run(ctx context.Context, s Suite, o Options) (Report, error) {
 	if o.MaxBudgetUSD != nil {
 		limit := *o.MaxBudgetUSD
 		rep.BudgetLimitUSD = &limit
-		hasJudge := false
-		for _, g := range s.Graders {
-			if g.Type == "judge" {
-				hasJudge = true
-				break
-			}
-		}
-		ok, note := CanGuaranteeBudget(variants, s.Judge, hasJudge)
+		ok, note := CanGuaranteeBudget(variants, cases, s.Graders, s.Judge)
 		rep.BudgetGuaranteed = ok
 		rep.BudgetGuaranteeNote = note
 	}
@@ -266,13 +272,20 @@ func Run(ctx context.Context, s Suite, o Options) (Report, error) {
 				if runCtx.Err() != nil {
 					continue
 				}
-				if err := budget.Check(); err != nil {
+				j := jobs[i]
+				var estPtr *float64
+				if o.MaxBudgetUSD != nil {
+					if est, ok := EstimateMaxTrialCost(j.v, j.c, s); ok {
+						estPtr = &est
+					}
+				}
+				reserved, err := budget.Reserve(estPtr)
+				if err != nil {
 					recordBudgetErr(err)
 					continue
 				}
-				j := jobs[i]
-				tr := trial(runCtx, r, s, o, j)
-				if err := budget.Record(tr.Cost); err != nil {
+				tr, spentUSD, costComplete := trial(runCtx, r, s, o, j)
+				if err := budget.Settle(reserved, spentUSD, costComplete); err != nil {
 					recordBudgetErr(err)
 				}
 				rep.Trials[i] = tr
@@ -297,6 +310,7 @@ dispatch:
 	if err := ctx.Err(); err != nil {
 		return Report{}, WrapError(ErrorKindCancelled, fmt.Sprintf("evaluation cancelled: %v", err), err)
 	}
+	rep.DurationMS = float64(time.Since(runStart).Microseconds()) / 1000
 
 	for _, v := range variants {
 		st := Stats{
@@ -499,7 +513,7 @@ func classifyReportFailure(rep Report) ErrorKind {
 	return best
 }
 
-func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
+func trial(ctx context.Context, r Runner, s Suite, o Options, j job) (Trial, *float64, bool) {
 	t := Trial{
 		Variant:  j.v.ID,
 		Case:     j.c.ID,
@@ -522,7 +536,7 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
 	if e != nil {
 		t.Error = e.Error()
 		t.ErrorKind = ErrorKindOf(e)
-		return t
+		return t, nil, false
 	}
 	t.LatencyMS = a.LatencyMS
 	t.ModelResolved = a.ModelResolved
@@ -531,13 +545,21 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
 	if err != nil {
 		t.Error = err.Error()
 		t.ErrorKind = ErrorKindOf(err)
-		return t
+		return t, nil, false
 	}
 	t.OutputHash = outHash
 	if o.IncludeData {
 		t.Output = a.Output
 	}
 	t.Cost = Cost(j.v, a)
+	var spent float64
+	hasPartialSpend := false
+	costComplete := t.Cost != nil
+	if t.Cost != nil {
+		spent += *t.Cost
+		hasPartialSpend = true
+	}
+
 	t.Passed = true
 	allGraders := make([]Grader, 0, len(s.Graders)+len(j.c.Graders))
 	allGraders = append(allGraders, s.Graders...)
@@ -545,11 +567,18 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
 	for _, g := range allGraders {
 		v := Grade(ctx, r, s, g, j.c, a, o.Reviews, Key(j.v.ID, j.c.ID, j.n))
 		if g.Type == "judge" {
-			if t.Cost != nil && v.Cost != nil {
-				x := *t.Cost + *v.Cost
-				t.Cost = &x
+			if v.Cost != nil {
+				spent += *v.Cost
+				hasPartialSpend = true
+				if t.Cost != nil {
+					x := *t.Cost + *v.Cost
+					t.Cost = &x
+				}
 			} else {
+				// Target cost remains tracked in spent for budget enforcement,
+				// while t.Cost becomes nil so CostPerCorrect fails closed.
 				t.Cost = nil
+				costComplete = false
 			}
 		}
 		if v.Verdict != "correct" {
@@ -560,5 +589,10 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) Trial {
 		}
 		t.Grades = append(t.Grades, v)
 	}
-	return t
+	var spentPtr *float64
+	if hasPartialSpend {
+		x := spent
+		spentPtr = &x
+	}
+	return t, spentPtr, costComplete
 }

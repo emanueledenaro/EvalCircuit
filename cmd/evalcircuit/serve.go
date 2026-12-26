@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"evalcircuit/internal/eval"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 )
 
@@ -78,6 +80,33 @@ func buildServeConfig(listen, uiDir, authTokenEnv string, allowUnauth bool, allo
 	}, nil
 }
 
+// noDirListingFS wraps http.FileSystem to block directory listings on folders lacking index.html.
+type noDirListingFS struct {
+	root http.FileSystem
+}
+
+func (n noDirListingFS) Open(name string) (http.File, error) {
+	f, err := n.root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if stat.IsDir() {
+		indexPath := path.Join(name, "index.html")
+		idx, err := n.root.Open(indexPath)
+		if err != nil {
+			_ = f.Close()
+			return nil, fs.ErrNotExist
+		}
+		_ = idx.Close()
+	}
+	return f, nil
+}
+
 func newDashboardHandler(cfg serveConfig) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +117,7 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	mux.Handle("/", http.FileServer(http.Dir(cfg.UIDir)))
+	mux.Handle("/", http.FileServer(noDirListingFS{root: http.Dir(cfg.UIDir)}))
 	mux.HandleFunc("/api/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -100,8 +129,8 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 			return
 		}
 		if cfg.AuthToken != "" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(cfg.AuthToken)) != 1 {
+			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(cfg.AuthToken)) != 1 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -113,8 +142,9 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		var arg struct {
-			Suite eval.Suite `json:"suite"`
-			Split string     `json:"split"`
+			Suite    eval.Suite   `json:"suite"`
+			Split    string       `json:"split"`
+			Baseline *eval.Report `json:"baseline,omitempty"`
 		}
 		if err := eval.Decode(r.Body, &arg); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
@@ -126,11 +156,18 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 				return
 			}
 		}
+		if arg.Suite.Judge != nil {
+			http.Error(w, "dashboard cannot call external LLM judge endpoints; use CLI for judge runs", http.StatusBadRequest)
+			return
+		}
 		if len(arg.Suite.Cases)*len(arg.Suite.Variants)*arg.Suite.Repeats > 5000 {
 			http.Error(w, "max 5000 trials in dashboard", http.StatusBadRequest)
 			return
 		}
-		report, err := eval.Run(r.Context(), arg.Suite, eval.Options{Split: arg.Split})
+		report, err := eval.Run(r.Context(), arg.Suite, eval.Options{
+			Split:    arg.Split,
+			Baseline: arg.Baseline,
+		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // GraderImpl defines an extensible evaluation grader contract.
@@ -27,7 +28,10 @@ func (gf GraderFunc) Grade(ctx context.Context, r Runner, s Suite, g Grader, c C
 	return gf.Fn(ctx, r, s, g, c, a, review, key)
 }
 
-var defaultGraders = map[string]GraderImpl{}
+var (
+	gradersMu      sync.RWMutex
+	defaultGraders = map[string]GraderImpl{}
+)
 
 func init() {
 	RegisterGrader(GraderFunc{TypeName: "exact", Fn: gradeExact})
@@ -40,12 +44,29 @@ func init() {
 	RegisterGrader(GraderFunc{TypeName: "judge", Fn: gradeJudge})
 }
 
-// RegisterGrader registers or overrides a grader implementation by type name.
+// RegisterGrader registers or overrides a grader implementation by type name (thread-safe).
 func RegisterGrader(impl GraderImpl) {
 	if impl == nil || impl.Type() == "" {
 		return
 	}
+	gradersMu.Lock()
+	defer gradersMu.Unlock()
 	defaultGraders[impl.Type()] = impl
+}
+
+// HasGrader reports whether a grader implementation is registered for typeName.
+func HasGrader(typeName string) bool {
+	gradersMu.RLock()
+	defer gradersMu.RUnlock()
+	_, ok := defaultGraders[typeName]
+	return ok
+}
+
+func getGrader(typeName string) (GraderImpl, bool) {
+	gradersMu.RLock()
+	defer gradersMu.RUnlock()
+	impl, ok := defaultGraders[typeName]
+	return impl, ok
 }
 
 // canonicalizeJSON normalizes JSON numbers (e.g. 2 vs 2.0 vs 2.00) so structurally
@@ -168,12 +189,114 @@ func gradeRegex(_ context.Context, _ Runner, _ Suite, g Grader, _ Case, a Result
 	return out
 }
 
+var supportedJSONSchemaKeywords = map[string]bool{
+	"type":                 true,
+	"required":             true,
+	"properties":           true,
+	"additionalProperties": true,
+	"enum":                 true,
+	"minimum":              true,
+	"maximum":              true,
+	"minLength":            true,
+	"maxLength":            true,
+	"items":                true,
+}
+
+var validJSONSchemaTypes = map[string]bool{
+	"null":    true,
+	"boolean": true,
+	"string":  true,
+	"number":  true,
+	"integer": true,
+	"object":  true,
+	"array":   true,
+}
+
+// ValidateJSONSchemaDefinition fails closed if schema uses unsupported keywords or invalid types
+// so operators never get silent false positives from unimplemented JSON Schema features.
+func ValidateJSONSchemaDefinition(schema map[string]any, path string) error {
+	if len(schema) == 0 {
+		return NewErrorf(ErrorKindConfig, "%s: schema object must not be empty", path)
+	}
+	for k, v := range schema {
+		if !supportedJSONSchemaKeywords[k] {
+			return NewErrorf(ErrorKindConfig, "%s: unsupported json_schema keyword %q", path, k)
+		}
+		switch k {
+		case "type":
+			switch t := v.(type) {
+			case string:
+				if !validJSONSchemaTypes[t] {
+					return NewErrorf(ErrorKindConfig, "%s: invalid json_schema type %q", path, t)
+				}
+			case []any:
+				if len(t) == 0 {
+					return NewErrorf(ErrorKindConfig, "%s: json_schema type array must not be empty", path)
+				}
+				for _, elem := range t {
+					s, ok := elem.(string)
+					if !ok || !validJSONSchemaTypes[s] {
+						return NewErrorf(ErrorKindConfig, "%s: invalid json_schema union type %v", path, elem)
+					}
+				}
+			default:
+				return NewErrorf(ErrorKindConfig, "%s: json_schema type must be string or array of strings", path)
+			}
+		case "additionalProperties":
+			if _, ok := v.(bool); !ok {
+				return NewErrorf(ErrorKindConfig, "%s: additionalProperties must be boolean", path)
+			}
+		case "required":
+			arr, ok := v.([]any)
+			if !ok {
+				return NewErrorf(ErrorKindConfig, "%s: required must be an array of strings", path)
+			}
+			for _, elem := range arr {
+				if _, ok := elem.(string); !ok {
+					return NewErrorf(ErrorKindConfig, "%s: required entries must be strings", path)
+				}
+			}
+		case "enum":
+			if arr, ok := v.([]any); !ok || len(arr) == 0 {
+				return NewErrorf(ErrorKindConfig, "%s: enum must be a non-empty array", path)
+			}
+		case "minimum", "maximum", "minLength", "maxLength":
+			if _, ok := toSchemaFloat(v); !ok {
+				return NewErrorf(ErrorKindConfig, "%s: %s must be a finite number", path, k)
+			}
+		case "properties":
+			props, ok := v.(map[string]any)
+			if !ok {
+				return NewErrorf(ErrorKindConfig, "%s: properties must be an object", path)
+			}
+			for pk, pv := range props {
+				sub, ok := pv.(map[string]any)
+				if !ok {
+					return NewErrorf(ErrorKindConfig, "%s.properties.%s must be a schema object", path, pk)
+				}
+				if err := ValidateJSONSchemaDefinition(sub, path+".properties."+pk); err != nil {
+					return err
+				}
+			}
+		case "items":
+			sub, ok := v.(map[string]any)
+			if !ok {
+				return NewErrorf(ErrorKindConfig, "%s.items must be a schema object", path)
+			}
+			if err := ValidateJSONSchemaDefinition(sub, path+".items"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func gradeJSONSchema(_ context.Context, _ Runner, _ Suite, g Grader, _ Case, a Result, _ map[string]Review, _ string) Verdict {
 	out := Verdict{ID: g.ID, Verdict: "incorrect", Reason: "json_schema"}
-	if len(g.Schema) == 0 {
+	if err := ValidateJSONSchemaDefinition(g.Schema, "$"); err != nil {
 		out.Verdict = "unknown"
 		out.ErrorKind = ErrorKindConfig
-		out.Reason = "json_schema definition is required"
+		out.Reason = err.Error()
 		return out
 	}
 	if err := validateJSONSchema(a.Output, g.Schema, "$"); err != nil {
@@ -184,12 +307,27 @@ func gradeJSONSchema(_ context.Context, _ Runner, _ Suite, g Grader, _ Case, a R
 	return out
 }
 
-// validateJSONSchema enforces a zero-dependency JSON Schema subset:
-// type, required, properties, additionalProperties (bool), enum, minimum, maximum, minLength, maxLength, items.
+// validateJSONSchema enforces the strictly validated JSON Schema subset:
+// type (string or union array), required, properties, additionalProperties (bool),
+// enum, minimum, maximum, minLength, maxLength, items.
 func validateJSONSchema(val any, schema map[string]any, path string) error {
-	if rawType, ok := schema["type"].(string); ok {
-		if !matchesJSONType(val, rawType) {
-			return fmt.Errorf("%s: expected type %s", path, rawType)
+	if rawType, exists := schema["type"]; exists {
+		switch t := rawType.(type) {
+		case string:
+			if !matchesJSONType(val, t) {
+				return fmt.Errorf("%s: expected type %s", path, t)
+			}
+		case []any:
+			matched := false
+			for _, elem := range t {
+				if ts, ok := elem.(string); ok && matchesJSONType(val, ts) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("%s: value did not match allowed types %v", path, t)
+			}
 		}
 	}
 	if enumVals, ok := schema["enum"].([]any); ok {
@@ -290,8 +428,10 @@ func matchesJSONType(val any, t string) bool {
 		case int, int64:
 			return true
 		case json.Number:
-			_, err := x.Int64()
-			return err == nil
+			if r, ok := new(big.Rat).SetString(x.String()); ok {
+				return r.IsInt()
+			}
+			return false
 		case float64:
 			return !math.IsNaN(x) && !math.IsInf(x, 0) && math.Trunc(x) == x
 		default:
@@ -336,8 +476,12 @@ func extractJudgeJSON(raw string) ([]byte, error) {
 	return []byte(trimmed), nil
 }
 
-// escapeXMLTag breaks closing boundary tags inside untrusted content so prompt
-// injection cannot escape XML-delimited judge data blocks.
-func escapeXMLTag(tag, content string) string {
-	return strings.ReplaceAll(content, "</"+tag+">", "<\\/"+tag+">")
+var untrustedBoundaryTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(?:untrusted_input|reference_expected|untrusted_output)\b[^>]*>`)
+
+// escapeUntrustedBoundaryTags neutralizes any case/whitespace/cross-tag variant of the
+// XML boundary delimiters inside untrusted judge data blocks.
+func escapeUntrustedBoundaryTags(content string) string {
+	return untrustedBoundaryTagRe.ReplaceAllStringFunc(content, func(match string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(match, "<", "&lt;"), ">", "&gt;")
+	})
 }

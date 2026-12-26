@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const defaultAnthropicEnv = "ANTHROPIC_API_KEY"
+const (
+	defaultAnthropicEnv = "ANTHROPIC_API_KEY"
+	defaultOpenAIEnv    = "OPENAI_API_KEY"
+)
 
 // CredentialResolver resolves API credentials strictly after endpoint authorization
 // and explicit operator binding, decoupling untrusted suite configs from process env vars.
@@ -18,7 +21,8 @@ type CredentialResolver interface {
 }
 
 // EnvCredentialResolver resolves credentials from process environment variables strictly
-// according to a NetworkPolicy and explicit operator <ref>=<ENV> bindings.
+// according to a NetworkPolicy and explicit operator <ref>=<ENV> or <ref>@<host[:port]>=<ENV> bindings.
+// Neither Anthropic nor OpenAI nor HTTP ever reads ambient process env vars without explicit binding.
 type EnvCredentialResolver struct {
 	policy   NetworkPolicy
 	bindings map[string]string
@@ -42,9 +46,29 @@ func NewEnvCredentialResolver(policy NetworkPolicy, bindings map[string]string, 
 	}
 }
 
+func lookupScopedBinding(bindings map[string]string, ref string, target *url.URL) (string, bool) {
+	if len(bindings) == 0 {
+		return "", false
+	}
+	if target != nil {
+		if target.Host != "" {
+			if v, ok := bindings[ref+"@"+strings.ToLower(target.Host)]; ok {
+				return v, true
+			}
+		}
+		if hn := strings.ToLower(target.Hostname()); hn != "" {
+			if v, ok := bindings[ref+"@"+hn]; ok {
+				return v, true
+			}
+		}
+	}
+	v, ok := bindings[ref]
+	return v, ok
+}
+
 // Resolve checks context cancellation and target URL authorization BEFORE inspecting
 // bindings or reading any environment variable, eliminating both exfiltration and env oracles.
-func (r *EnvCredentialResolver) Resolve(ctx context.Context, variantID, provider, keyRef string, target *url.URL) (string, error) {
+func (r *EnvCredentialResolver) Resolve(ctx context.Context, _ string, provider, keyRef string, target *url.URL) (string, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -58,50 +82,32 @@ func (r *EnvCredentialResolver) Resolve(ctx context.Context, variantID, provider
 		return "", err
 	}
 
-	if provider == "anthropic" {
-		if IsOfficialAnthropicURL(target) && (keyRef == "" || keyRef == defaultAnthropicEnv) {
-			envName := defaultAnthropicEnv
-			if bound, ok := r.bindings[defaultAnthropicEnv]; ok {
-				envName = bound
-			}
-			val := r.getenv(envName)
-			if val == "" {
-				return "", fmt.Errorf("%w: environment variable %s is not set", ErrCredentialMissing, envName)
-			}
-			return val, nil
-		}
-
-		lookupRef := keyRef
-		if lookupRef == "" {
+	lookupRef := keyRef
+	if lookupRef == "" {
+		switch provider {
+		case "anthropic":
 			lookupRef = defaultAnthropicEnv
-		}
-		envName, ok := r.bindings[lookupRef]
-		if !ok {
-			return "", &SecurityError{
-				Cause:   ErrCredentialBlocked,
-				Message: fmt.Sprintf("credential reference %q is not authorized for this endpoint", lookupRef),
+		case "openai":
+			if strings.EqualFold(target.Hostname(), "api.openai.com") {
+				lookupRef = defaultOpenAIEnv
+			} else {
+				return "", nil
 			}
+		default:
+			return "", nil
 		}
-		val := r.getenv(envName)
-		if val == "" {
-			return "", fmt.Errorf("%w: bound environment variable %s for credential %q is not set", ErrCredentialMissing, envName, lookupRef)
-		}
-		return val, nil
 	}
 
-	if keyRef == "" {
-		return "", nil
-	}
-	envName, ok := r.bindings[keyRef]
+	envName, ok := lookupScopedBinding(r.bindings, lookupRef, target)
 	if !ok {
 		return "", &SecurityError{
 			Cause:   ErrCredentialBlocked,
-			Message: fmt.Sprintf("credential reference %q is not bound by operator policy", keyRef),
+			Message: fmt.Sprintf("credential reference %q is not bound by operator policy for %s", lookupRef, SanitizeURL(target)),
 		}
 	}
 	val := r.getenv(envName)
 	if val == "" {
-		return "", fmt.Errorf("%w: bound environment variable %s for credential %q is not set", ErrCredentialMissing, envName, keyRef)
+		return "", fmt.Errorf("%w: bound environment variable %s for credential %q is not set", ErrCredentialMissing, envName, lookupRef)
 	}
 	return val, nil
 }
@@ -125,7 +131,7 @@ func NewStaticCredentialResolver(policy NetworkPolicy, secrets map[string]string
 }
 
 // Resolve enforces URL authorization and explicit ref lookup against the static map.
-func (r *StaticCredentialResolver) Resolve(ctx context.Context, variantID, provider, keyRef string, target *url.URL) (string, error) {
+func (r *StaticCredentialResolver) Resolve(ctx context.Context, _ string, provider, keyRef string, target *url.URL) (string, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -139,49 +145,37 @@ func (r *StaticCredentialResolver) Resolve(ctx context.Context, variantID, provi
 		return "", err
 	}
 
-	if provider == "anthropic" {
-		if IsOfficialAnthropicURL(target) && (keyRef == "" || keyRef == defaultAnthropicEnv) {
-			val := r.secrets[defaultAnthropicEnv]
-			if val == "" {
-				return "", fmt.Errorf("%w: %s is not configured", ErrCredentialMissing, defaultAnthropicEnv)
-			}
-			return val, nil
-		}
-		lookupRef := keyRef
-		if lookupRef == "" {
+	lookupRef := keyRef
+	if lookupRef == "" {
+		switch provider {
+		case "anthropic":
 			lookupRef = defaultAnthropicEnv
-		}
-		val, ok := r.secrets[lookupRef]
-		if !ok {
-			return "", &SecurityError{
-				Cause:   ErrCredentialBlocked,
-				Message: fmt.Sprintf("credential reference %q is not authorized for this endpoint", lookupRef),
+		case "openai":
+			if strings.EqualFold(target.Hostname(), "api.openai.com") {
+				lookupRef = defaultOpenAIEnv
+			} else {
+				return "", nil
 			}
+		default:
+			return "", nil
 		}
-		if val == "" {
-			return "", fmt.Errorf("%w: credential %q is empty", ErrCredentialMissing, lookupRef)
-		}
-		return val, nil
 	}
 
-	if keyRef == "" {
-		return "", nil
-	}
-	val, ok := r.secrets[keyRef]
+	val, ok := lookupScopedBinding(r.secrets, lookupRef, target)
 	if !ok {
 		return "", &SecurityError{
 			Cause:   ErrCredentialBlocked,
-			Message: fmt.Sprintf("credential reference %q is not bound by operator policy", keyRef),
+			Message: fmt.Sprintf("credential reference %q is not bound by operator policy for %s", lookupRef, SanitizeURL(target)),
 		}
 	}
 	if val == "" {
-		return "", fmt.Errorf("%w: credential %q is empty", ErrCredentialMissing, keyRef)
+		return "", fmt.Errorf("%w: credential %q is empty", ErrCredentialMissing, lookupRef)
 	}
 	return val, nil
 }
 
-// ParseCredentialBindings parses repeated and/or comma-separated <ref>=<ENV> bindings.
-// It validates syntax without reading process environment variables.
+// ParseCredentialBindings parses repeated and/or comma-separated <ref>=<ENV> or
+// host-scoped <ref>@<host[:port]>=<ENV> bindings without reading process env vars.
 func ParseCredentialBindings(entries []string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, entry := range entries {
@@ -198,10 +192,17 @@ func ParseCredentialBindings(entries []string) (map[string]string, error) {
 			}
 			ref, envName, ok := strings.Cut(trimmed, "=")
 			if !ok {
-				return nil, fmt.Errorf("invalid credential binding %q: expected <ref>=<ENV>", trimmed)
+				return nil, fmt.Errorf("invalid credential binding %q: expected <ref>[@<host[:port]>]=<ENV>", trimmed)
 			}
 			if ref == "" || strings.ContainsAny(ref, " \t/") || hasControlChar(ref) {
 				return nil, fmt.Errorf("invalid credential reference %q", ref)
+			}
+			if strings.Contains(ref, "@") {
+				baseRef, scopeHost, _ := strings.Cut(ref, "@")
+				if baseRef == "" || scopeHost == "" || strings.Contains(scopeHost, "@") {
+					return nil, fmt.Errorf("invalid host-scoped credential reference %q", ref)
+				}
+				ref = baseRef + "@" + strings.ToLower(scopeHost)
 			}
 			if !isValidEnvVarName(envName) {
 				return nil, fmt.Errorf("invalid environment variable name %q in credential binding for %q", envName, ref)

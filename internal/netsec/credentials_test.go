@@ -74,12 +74,28 @@ func TestEnvCredentialResolver(t *testing.T) {
 	blockedURL, _ := url.Parse("https://evil.unlisted.test/v1/eval")
 	officialAnthURL, _ := url.Parse(OfficialAnthropicURL)
 
-	// 1. Official Anthropic default empty / ANTHROPIC_API_KEY resolves ANTHROPIC_API_KEY.
-	rAnth := NewEnvCredentialResolver(anthPol, map[string]string{"custom_ref": "BOUND_API_ENV"}, getenv)
+	// 1. Official Anthropic requires explicit operator binding (no ambient env auto-read).
+	rUnboundAnth := NewEnvCredentialResolver(anthPol, map[string]string{"custom_ref": "BOUND_API_ENV"}, getenv)
+	for _, ref := range []string{"", "ANTHROPIC_API_KEY"} {
+		getenvCalls.Store(0)
+		_, err := rUnboundAnth.Resolve(context.Background(), "v1", "anthropic", ref, officialAnthURL)
+		if !errors.Is(err, ErrCredentialBlocked) {
+			t.Fatalf("unbound official anthropic ref=%q got %v, want ErrCredentialBlocked", ref, err)
+		}
+		if getenvCalls.Load() != 0 {
+			t.Fatalf("getenv called %d times on unbound anthropic ref=%q, want 0", getenvCalls.Load(), ref)
+		}
+	}
+
+	// 1b. Host-scoped binding authorizes official Anthropic without exposing it to other hosts.
+	rAnth := NewEnvCredentialResolver(anthPol, map[string]string{
+		"ANTHROPIC_API_KEY@api.anthropic.com": "ANTHROPIC_API_KEY",
+		"custom_ref":                          "BOUND_API_ENV",
+	}, getenv)
 	for _, ref := range []string{"", "ANTHROPIC_API_KEY"} {
 		val, err := rAnth.Resolve(context.Background(), "v1", "anthropic", ref, officialAnthURL)
 		if err != nil || val != "synth-anth-secret-1" {
-			t.Fatalf("official anthropic ref=%q got (%q, %v)", ref, val, err)
+			t.Fatalf("host-scoped official anthropic ref=%q got (%q, %v)", ref, val, err)
 		}
 	}
 
@@ -102,7 +118,7 @@ func TestEnvCredentialResolver(t *testing.T) {
 		t.Fatalf("bound custom ref on anthropic got (%q, %v)", val, err)
 	}
 
-	// 4. Anthropic targeting non-official allowed host MUST NOT auto-resolve ANTHROPIC_API_KEY!
+	// 4. Anthropic targeting non-official allowed host MUST NOT receive host-scoped official key!
 	getenvCalls.Store(0)
 	for _, ref := range []string{"", "ANTHROPIC_API_KEY"} {
 		_, err := rAnth.Resolve(context.Background(), "v1", "anthropic", ref, allowedURL)
@@ -115,10 +131,13 @@ func TestEnvCredentialResolver(t *testing.T) {
 	}
 
 	// 5. Unset authorized env returns ErrCredentialMissing (NOT IsSecurityBlocked).
-	rMissing := NewEnvCredentialResolver(anthPol, map[string]string{"missing_ref": "UNSET_VAR"}, func(string) string { return "" })
+	rMissing := NewEnvCredentialResolver(anthPol, map[string]string{
+		"ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY",
+		"missing_ref":       "UNSET_VAR",
+	}, func(string) string { return "" })
 	_, err = rMissing.Resolve(context.Background(), "v1", "anthropic", "", officialAnthURL)
 	if !errors.Is(err, ErrCredentialMissing) || IsSecurityBlocked(err) {
-		t.Fatalf("unset ANTHROPIC_API_KEY got %v, want ErrCredentialMissing (non-security)", err)
+		t.Fatalf("unset bound ANTHROPIC_API_KEY got %v, want ErrCredentialMissing (non-security)", err)
 	}
 	_, err = rMissing.Resolve(context.Background(), "v1", "http", "missing_ref", allowedURL)
 	if !errors.Is(err, ErrCredentialMissing) || IsSecurityBlocked(err) {
@@ -217,8 +236,8 @@ func TestStaticCredentialResolver(t *testing.T) {
 	}
 
 	resEmpty := NewStaticCredentialResolver(anthPol, nil)
-	if _, err := resEmpty.Resolve(context.Background(), "v1", "anthropic", "", officialAnthURL); !errors.Is(err, ErrCredentialMissing) {
-		t.Fatalf("empty static official anthropic got %v, want ErrCredentialMissing", err)
+	if _, err := resEmpty.Resolve(context.Background(), "v1", "anthropic", "", officialAnthURL); !errors.Is(err, ErrCredentialBlocked) {
+		t.Fatalf("empty static official anthropic got %v, want ErrCredentialBlocked", err)
 	}
 	if _, err := resEmpty.Resolve(context.Background(), "v1", "anthropic", "", allowedURL); !errors.Is(err, ErrCredentialBlocked) {
 		t.Fatalf("empty static non-official anthropic got %v, want ErrCredentialBlocked", err)

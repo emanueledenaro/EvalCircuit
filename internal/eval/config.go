@@ -130,12 +130,12 @@ func Valid(s Suite) error {
 			return err
 		}
 	}
-	ids = map[string]bool{}
+	suiteGraderIDs := map[string]bool{}
 	for _, g := range s.Graders {
-		if !validID(g.ID) || ids[g.ID] {
+		if !validID(g.ID) || suiteGraderIDs[g.ID] {
 			return NewErrorf(ErrorKindConfig, "invalid or duplicate grader ID: %q", g.ID)
 		}
-		ids[g.ID] = true
+		suiteGraderIDs[g.ID] = true
 		if err := validGrader(g, s.Judge); err != nil {
 			return err
 		}
@@ -145,7 +145,7 @@ func Valid(s Suite) error {
 			return NewErrorf(ErrorKindConfig, "invalid judge ID: %q", s.Judge.ID)
 		}
 		if s.Judge.Provider == "replay" {
-			return NewError(ErrorKindConfig, "judge provider must be http, anthropic, or openai")
+			return NewError(ErrorKindConfig, "judge provider must be http, anthropic, openai, or a registered network provider")
 		}
 		if err := validVariant(*s.Judge); err != nil {
 			return err
@@ -159,8 +159,8 @@ func Valid(s Suite) error {
 		ids[c.ID] = true
 		caseGraderIDs := map[string]bool{}
 		for _, g := range c.Graders {
-			if !validID(g.ID) || caseGraderIDs[g.ID] {
-				return NewErrorf(ErrorKindConfig, "invalid or duplicate per-case grader ID %q in case %q", g.ID, c.ID)
+			if !validID(g.ID) || caseGraderIDs[g.ID] || suiteGraderIDs[g.ID] {
+				return NewErrorf(ErrorKindConfig, "invalid, duplicate, or colliding per-case grader ID %q in case %q", g.ID, c.ID)
 			}
 			caseGraderIDs[g.ID] = true
 			if err := validGrader(g, s.Judge); err != nil {
@@ -197,15 +197,17 @@ func validGrader(g Grader, judge *Variant) error {
 			return NewErrorf(ErrorKindConfig, "invalid regex pattern in grader %q: %v", g.ID, err)
 		}
 	case "json_schema":
-		if len(g.Schema) == 0 {
-			return NewErrorf(ErrorKindConfig, "json_schema grader %q requires schema object", g.ID)
+		if err := ValidateJSONSchemaDefinition(g.Schema, "$"); err != nil {
+			return NewErrorf(ErrorKindConfig, "json_schema grader %q invalid: %v", g.ID, err)
 		}
 	case "judge":
 		if judge == nil || (g.Rubric == "" && len(g.Criteria) == 0) {
 			return NewError(ErrorKindConfig, "judge configuration and rubric or criteria are required")
 		}
 	default:
-		return NewErrorf(ErrorKindConfig, "unsupported grader type: %s", g.Type)
+		if !HasGrader(g.Type) {
+			return NewErrorf(ErrorKindConfig, "unsupported grader type: %s", g.Type)
+		}
 	}
 	return nil
 }
@@ -282,7 +284,9 @@ func validVariant(v Variant) error {
 			return NewErrorf(ErrorKindConfig, "max_tokens must be 0-65536 for %s", v.ID)
 		}
 	default:
-		return NewErrorf(ErrorKindConfig, "unknown provider: %s", v.Provider)
+		if !HasProvider(v.Provider) {
+			return NewErrorf(ErrorKindConfig, "unknown provider: %s", v.Provider)
+		}
 	}
 	return nil
 }

@@ -53,24 +53,25 @@ cd ui && npm ci --no-audit --no-fund && npm run build && cd ..
 ./evalcircuit serve --listen 127.0.0.1:8080 --ui ui/dist
 ```
 
-## Production Release Gate
+## Security & Release Gate
 
 ```sh
 # 1) Run real holdout evaluation and sign the approved baseline (in protected CI)
 export EC_SIGN_KEY="..."
 ./evalcircuit run --config suite.json --split holdout --variant candidate \
-  --allow-network --allow-host api.example.com --bind-key svc_token=SERVICE_API_KEY \
+  --allow-network --allow-host api.example.com --bind-key svc_token@api.example.com=SERVICE_API_KEY \
   --max-budget-usd 5.00 --sign-key-env EC_SIGN_KEY --out approved.json
+# For official Anthropic API, also pass --allow-official-anthropic and --bind-key ANTHROPIC_API_KEY@api.anthropic.com=ANTHROPIC_API_KEY
 
-# 2) Gate every release PR against the signed approved baseline
+# 2) Gate every release PR against the signed approved baseline (--require-real requires HMAC signature by default)
 ./evalcircuit run --config suite.json --split holdout --variant candidate \
-  --baseline approved.json --baseline-key-env EC_SIGN_KEY --require-signed-baseline \
-  --require-real --allow-network --allow-host api.example.com --bind-key svc_token=SERVICE_API_KEY \
+  --baseline approved.json --baseline-key-env EC_SIGN_KEY \
+  --require-real --allow-network --allow-host api.example.com --bind-key svc_token@api.example.com=SERVICE_API_KEY \
   --max-budget-usd 5.00 --store-dir .evalcircuit-store --otel-out otel.json --out report.json
 
 # 3) Inspect history and rolling drift
 ./evalcircuit history --store-dir .evalcircuit-store --split holdout
-./evalcircuit drift --store-dir .evalcircuit-store --split holdout --variant candidate --max-drop-pp 5
+./evalcircuit drift --store-dir .evalcircuit-store --split holdout --variant candidate --window 10 --max-drop-pp 5
 ```
 
 ### Exit Codes

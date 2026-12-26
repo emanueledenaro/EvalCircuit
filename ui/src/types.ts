@@ -137,6 +137,9 @@ export type Report = {
   floor: number;
   gate_passed: boolean;
   failure_kind?: string;
+  budget_limit_usd?: number;
+  budget_guaranteed?: boolean;
+  budget_guarantee_note?: string;
   recommended?: string;
   policy_hash?: string;
   provenance?: Provenance;
@@ -171,14 +174,59 @@ export function detectDatasetWarnings(cases: EvalCase[], repeats: number, varian
   return warnings;
 }
 
+function extractHost(endpoint?: string): string | null {
+  if (!endpoint) return null;
+  try {
+    return new URL(endpoint).host || null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildHandoffCommand(suite: Suite): string {
   const target = suite.variants[suite.variants.length - 1];
   const variantID = target?.id || 'candidate';
+  const hosts = new Set<string>();
+  const bindings: string[] = [];
+  let officialAnthropic = false;
+
+  const inspectVariant = (v?: Variant) => {
+    if (!v) return;
+    if (v.provider === 'anthropic') {
+      const h = extractHost(v.endpoint);
+      if (h) {
+        hosts.add(h);
+        bindings.push(`--bind-key ${(v.key_env || 'ANTHROPIC_API_KEY')}@${h.toLowerCase()}=ANTHROPIC_API_KEY`);
+      } else {
+        officialAnthropic = true;
+        bindings.push(`--bind-key ${(v.key_env || 'ANTHROPIC_API_KEY')}@api.anthropic.com=ANTHROPIC_API_KEY`);
+      }
+    } else if (v.provider === 'openai') {
+      const h = extractHost(v.endpoint) || 'api.openai.com';
+      hosts.add(h);
+      if (v.key_env || h === 'api.openai.com') {
+        bindings.push(`--bind-key ${(v.key_env || 'OPENAI_API_KEY')}@${h.toLowerCase()}=OPENAI_API_KEY`);
+      }
+    } else if (v.provider === 'http') {
+      const h = extractHost(v.endpoint);
+      if (h) hosts.add(h);
+      if (v.key_env) {
+        bindings.push(`--bind-key ${v.key_env}${h ? '@' + h.toLowerCase() : ''}=<ENV_VAR>`);
+      }
+    }
+  };
+
+  inspectVariant(target);
+  const allGraders = [...suite.graders, ...suite.cases.flatMap((c) => c.graders || [])];
+  if (allGraders.some((g) => g.type === 'judge')) {
+    inspectVariant(suite.judge);
+  }
+
   const extras: string[] = [];
-  if (target?.endpoint) extras.push('--allow-host <host:port>');
-  if (target?.key_env) extras.push(`--bind-key ${target.key_env}=<ENV_VAR>`);
-  if (suite.judge?.key_env) extras.push(`--bind-key ${suite.judge.key_env}=<JUDGE_ENV_VAR>`);
-  if (suite.graders.some((g) => g.type === 'human')) extras.push('--reviews reviews.json');
+  if (officialAnthropic) extras.push('--allow-official-anthropic');
+  for (const h of Array.from(hosts).sort()) extras.push(`--allow-host ${h}`);
+  for (const b of Array.from(new Set(bindings)).sort()) extras.push(b);
+  if (allGraders.some((g) => g.type === 'human')) extras.push('--reviews reviews.json');
   const suffix = extras.length > 0 ? ' ' + extras.join(' ') : '';
   return [
     'evalcircuit run --config suite.json --split holdout \\',

@@ -113,6 +113,9 @@ func NewPolicy(cfg PolicyConfig) (*Policy, error) {
 		if p.Addr().Is4In6() {
 			return nil, fmt.Errorf("IPv4-mapped IPv6 CIDR %q is not allowed; use IPv4 CIDR notation", p.String())
 		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("wildcard allow CIDR %q (/0) is not allowed", p.String())
+		}
 		cidrs = append(cidrs, p.Masked())
 	}
 
@@ -294,6 +297,11 @@ func (p *Policy) AuthorizeIP(ip netip.Addr, host string) error {
 	// Unmap IPv4-mapped IPv6 addresses (for example ::ffff:127.0.0.1) before all range checks.
 	ip = ip.Unmap()
 
+	// Cloud metadata & link-local unicast remain unconditionally blocked, even if AllowCIDRs or AllowPrivateNet is set.
+	if ip.IsLinkLocalUnicast() || matchesAnyPrefix(ip, metadataAndLinkLocalPrefixes) {
+		return &SecurityError{Cause: ErrIPBlocked, Message: fmt.Sprintf("link-local or metadata IP %s is blocked by network policy", ip.String())}
+	}
+
 	for _, pfx := range p.allowCIDRs {
 		if pfx.Contains(ip) {
 			return nil
@@ -306,11 +314,6 @@ func (p *Policy) AuthorizeIP(ip netip.Addr, host string) error {
 			return nil
 		}
 		return &SecurityError{Cause: ErrIPBlocked, Message: fmt.Sprintf("loopback IP %s is blocked by network policy", ip.String())}
-	}
-
-	// Cloud metadata & link-local unicast remain blocked even when AllowPrivateNet is true.
-	if ip.IsLinkLocalUnicast() || matchesAnyPrefix(ip, metadataAndLinkLocalPrefixes) {
-		return &SecurityError{Cause: ErrIPBlocked, Message: fmt.Sprintf("link-local or metadata IP %s is blocked by network policy", ip.String())}
 	}
 
 	if matchesAnyPrefix(ip, privateNetPrefixes) {

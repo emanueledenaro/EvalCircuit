@@ -196,11 +196,12 @@ func cmdRun(ctx context.Context, args []string) int {
 	requireReal := fs.Bool("require-real", false, "reject replay and batch imports for release gate")
 	sample := fs.Int("sample", 0, "deterministic sample size, 0 all")
 	seed := fs.String("seed", "42", "sample seed")
-	maxRetries := fs.Int("max-retries", 2, "bounded retries on HTTP 429/502/503/504")
+	maxRetries := fs.Int("max-retries", 2, "bounded retries (0-10) on HTTP 429/502/503/504")
 	maxBudget := fs.String("max-budget-usd", "", "optional maximum spend cap in USD")
 	signKeyEnv := fs.String("sign-key-env", "", "optional env var holding HMAC key to sign output report")
 	baselineKeyEnv := fs.String("baseline-key-env", "", "optional env var holding HMAC key to verify baseline report")
 	requireSigned := fs.Bool("require-signed-baseline", false, "reject unsigned baseline reports")
+	allowUnsignedBaseline := fs.Bool("allow-unsigned-baseline", false, "explicitly allow unsigned baseline with --require-real")
 	storeDir := fs.String("store-dir", "", "optional local store directory for run history and dataset versioning")
 	otelOut := fs.String("otel-out", "", "optional path to write redacted OpenTelemetry OTLP/JSON spans and metrics")
 
@@ -209,7 +210,8 @@ func cmdRun(ctx context.Context, args []string) int {
 	var bindKeys stringSliceFlag
 	fs.Var(&allowHosts, "allow-host", "authorized target host[:port] (repeatable or comma-separated)")
 	fs.Var(&allowCIDRs, "allow-cidr", "explicitly authorized IP CIDR (repeatable or comma-separated)")
-	fs.Var(&bindKeys, "bind-key", "explicit credential binding <ref>=<ENV_VAR> (repeatable)")
+	fs.Var(&bindKeys, "bind-key", "explicit credential binding <ref>[@<host[:port]>]=<ENV_VAR> (repeatable)")
+	allowOfficialAnthropic := fs.Bool("allow-official-anthropic", false, "explicitly allow official https://api.anthropic.com/v1/messages")
 	allowLoopback := fs.Bool("allow-loopback", false, "explicitly allow loopback destinations")
 	allowPrivateNet := fs.Bool("allow-private-net", false, "explicitly allow private RFC1918/ULA destinations")
 	allowInsecureLoopback := fs.Bool("allow-insecure-http-loopback", false, "explicitly allow plaintext HTTP on loopback")
@@ -217,17 +219,28 @@ func cmdRun(ctx context.Context, args []string) int {
 		return 1
 	}
 
+	if *maxRetries < 0 || *maxRetries > 10 {
+		return failCLI(fmt.Errorf("--max-retries must be between 0 and 10"))
+	}
+
 	s, err := loadValidatedSuite(*config)
 	if err != nil {
 		return failCLI(err)
 	}
 
+	effectiveRequireSigned := *requireSigned
 	if *requireReal {
 		if *batchResults != "" {
 			return failCLI(fmt.Errorf("batch import cannot certify provenance; use a real-time release gate"))
 		}
+		if *allowInsecureLoopback {
+			return failCLI(fmt.Errorf("--allow-insecure-http-loopback is not allowed with --require-real"))
+		}
 		if *split != "holdout" || !*allow || *variant == "" || *baseline == "" {
 			return failCLI(fmt.Errorf("release gate requires --split holdout, --allow-network, --variant, and --baseline"))
+		}
+		if !*allowUnsignedBaseline {
+			effectiveRequireSigned = true
 		}
 		for _, v := range s.Variants {
 			if v.ID == *variant && v.Provider == "replay" {
@@ -244,7 +257,7 @@ func cmdRun(ctx context.Context, args []string) int {
 		Sample:                *sample,
 		Seed:                  *seed,
 		MaxRetries:            *maxRetries,
-		RequireSignedBaseline: *requireSigned,
+		RequireSignedBaseline: effectiveRequireSigned,
 	}
 
 	if *maxBudget != "" {
@@ -266,7 +279,7 @@ func cmdRun(ctx context.Context, args []string) int {
 		}
 		policy, err := netsec.NewPolicy(netsec.PolicyConfig{
 			AllowHosts:                allowHosts,
-			AllowOfficialAnthropic:    true,
+			AllowOfficialAnthropic:    *allowOfficialAnthropic,
 			AllowLoopback:             *allowLoopback,
 			AllowPrivateNet:           *allowPrivateNet,
 			AllowCIDRs:                cidrs,
@@ -303,8 +316,8 @@ func cmdRun(ctx context.Context, args []string) int {
 			return failCLI(fmt.Errorf("baseline signing key env var %s is empty or unset", *baselineKeyEnv))
 		}
 		opt.BaselineHMACKey = []byte(val)
-	} else if *requireSigned {
-		return failCLI(fmt.Errorf("--require-signed-baseline requires --baseline-key-env"))
+	} else if effectiveRequireSigned {
+		return failCLI(fmt.Errorf("signed baseline verification requires --baseline-key-env (or explicit --allow-unsigned-baseline)"))
 	}
 
 	if *reviews != "" {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 )
 
 // PolicyDigest returns a canonical SHA-256 hash over the suite's gate thresholds.
@@ -67,37 +68,68 @@ func VerifyReportSignature(rep Report, key []byte) error {
 	return nil
 }
 
-// VerifyBaselineIntegrity validates that a baseline report's aggregate stats are
-// internally consistent with its trials (catching trivial hand-edits to accuracy,
-// total, correct, or critical_failures even when no external HMAC key is supplied).
+// VerifyBaselineIntegrity validates that a baseline report carries a PolicyHash,
+// passes HMAC verification when configured, and has aggregate stats that exactly
+// match its trial records (including trial verdicts, P95, cost, and CI95).
 func VerifyBaselineIntegrity(baseline Report, hmacKey []byte, requireSignature bool) error {
 	if requireSignature || len(hmacKey) > 0 {
 		if err := VerifyReportSignature(baseline, hmacKey); err != nil {
 			return err
 		}
 	}
+	if baseline.PolicyHash == "" {
+		return NewError(ErrorKindIntegrity, "baseline report is missing policy_hash")
+	}
 	if len(baseline.Stats) == 0 {
 		return NewError(ErrorKindIntegrity, "baseline report contains no stats")
 	}
 	if len(baseline.Trials) > 0 {
 		type agg struct {
-			total    int
-			correct  int
-			critical int
+			total     int
+			correct   int
+			critical  int
+			latencies []float64
+			cost      float64
+			costKnown bool
+			trials    []Trial
 		}
 		byVariant := map[string]*agg{}
 		for _, t := range baseline.Trials {
+			// Verify each trial's Passed flag is consistent with its Error and Grades.
+			expectedPassed := t.Error == ""
+			if expectedPassed {
+				for _, g := range t.Grades {
+					if g.Verdict != "correct" {
+						expectedPassed = false
+						break
+					}
+				}
+			}
+			if t.Passed != expectedPassed {
+				return NewErrorf(ErrorKindIntegrity, "baseline trial %s/%s/%d passed flag contradicts grades/error (possible tampering)", t.Variant, t.Case, t.Repeat)
+			}
+
 			a := byVariant[t.Variant]
 			if a == nil {
-				a = &agg{}
+				a = &agg{costKnown: true}
 				byVariant[t.Variant] = a
 			}
+			a.trials = append(a.trials, t)
 			a.total++
 			if t.Passed {
 				a.correct++
 			} else if t.Critical {
 				a.critical++
 			}
+			a.latencies = append(a.latencies, t.LatencyMS)
+			if t.Cost == nil {
+				a.costKnown = false
+			} else {
+				a.cost += *t.Cost
+			}
+		}
+		if len(byVariant) != len(baseline.Stats) {
+			return NewError(ErrorKindIntegrity, "baseline stats variants do not match trial variants")
 		}
 		for _, st := range baseline.Stats {
 			a := byVariant[st.Variant]
@@ -111,9 +143,39 @@ func VerifyBaselineIntegrity(baseline Report, hmacKey []byte, requireSignature b
 			if math.Abs(expectedAcc-st.Accuracy) > 1e-6 {
 				return NewErrorf(ErrorKindIntegrity, "baseline accuracy mismatch for variant %q (possible tampering)", st.Variant)
 			}
+			sort.Float64s(a.latencies)
+			expectedP95 := a.latencies[int(math.Ceil(float64(len(a.latencies))*.95))-1]
+			if math.Abs(expectedP95-st.P95MS) > 1e-6 {
+				return NewErrorf(ErrorKindIntegrity, "baseline p95_ms mismatch for variant %q (possible tampering)", st.Variant)
+			}
+			if a.costKnown {
+				if st.Cost == nil || math.Abs(*st.Cost-a.cost) > 1e-9 {
+					return NewErrorf(ErrorKindIntegrity, "baseline total_cost_usd mismatch for variant %q (possible tampering)", st.Variant)
+				}
+				if a.correct > 0 {
+					expectedCPC := a.cost / float64(a.correct)
+					if st.CostPerCorrect == nil || math.Abs(*st.CostPerCorrect-expectedCPC) > 1e-9 {
+						return NewErrorf(ErrorKindIntegrity, "baseline cost_per_correct_usd mismatch for variant %q (possible tampering)", st.Variant)
+					}
+				}
+			} else if st.Cost != nil || st.CostPerCorrect != nil {
+				return NewErrorf(ErrorKindIntegrity, "baseline reports cost despite missing trial costs for variant %q", st.Variant)
+			}
+			if st.CI95 != nil {
+				eff, inflated := EffectiveSampleCount(st.Provider, a.trials)
+				var expCI *ConfidenceInterval
+				if inflated {
+					effCorrect := int(math.Round(float64(a.correct) * float64(eff) / float64(a.total)))
+					expCI = WilsonCI95(effCorrect, eff)
+				} else {
+					expCI = WilsonCI95(a.correct, a.total)
+				}
+				if expCI == nil || math.Abs(expCI.Low-st.CI95.Low) > 0.02 || math.Abs(expCI.High-st.CI95.High) > 0.02 {
+					return NewErrorf(ErrorKindIntegrity, "baseline ci95 mismatch for variant %q (possible tampering)", st.Variant)
+				}
+			}
 		}
 	} else {
-		// Still verify basic arithmetic sanity when trials were stripped.
 		for _, st := range baseline.Stats {
 			if st.Total <= 0 || st.Correct < 0 || st.Correct > st.Total {
 				return NewErrorf(ErrorKindIntegrity, "baseline counts invalid for variant %q", st.Variant)

@@ -87,6 +87,14 @@ export function ReportStep({ suite, report, onDownloadReport, onExportSuite }: P
                 Provenance: EvalCircuit {report.provenance.evalcircuit_version} ·{' '}
                 {report.provenance.execution_mode} · {report.provenance.go_version}
                 {report.policy_hash ? ` · policy ${report.policy_hash.slice(0, 12)}` : ''}
+                {report.signature ? ' · HMAC firmato' : ' · non firmato'}
+              </p>
+            )}
+            {report.budget_limit_usd != null && (
+              <p className="muted small">
+                Budget cap: ${report.budget_limit_usd.toFixed(4)} (
+                {report.budget_guaranteed ? 'prenotazione garantita' : 'best-effort'}
+                {report.budget_guarantee_note ? `: ${report.budget_guarantee_note}` : ''})
               </p>
             )}
 
@@ -112,6 +120,15 @@ export function ReportStep({ suite, report, onDownloadReport, onExportSuite }: P
                         <li key={r.case} className="text-fail">
                           Regressione su <code>{r.case}</code>
                           {r.critical ? ' (CRITICO)' : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {d.improvements && d.improvements.length > 0 && (
+                    <ul>
+                      {d.improvements.map((imp) => (
+                        <li key={imp.case} className="text-pass">
+                          Miglioramento su <code>{imp.case}</code>
                         </li>
                       ))}
                     </ul>

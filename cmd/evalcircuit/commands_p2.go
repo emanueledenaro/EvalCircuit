@@ -65,6 +65,7 @@ func cmdDrift(args []string) int {
 	split := fs.String("split", "holdout", "filter by split")
 	variant := fs.String("variant", "", "variant ID to check for drift")
 	maxDrop := fs.Float64("max-drop-pp", 5.0, "max allowed accuracy drop in percentage points vs rolling mean")
+	window := fs.Int("window", 10, "rolling window of prior comparable runs (0 = all)")
 	out := fs.String("out", "-", "output path")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -80,7 +81,7 @@ func cmdDrift(args []string) int {
 	if err != nil {
 		return failCLI(err)
 	}
-	rep, err := store.DetectDrift(entries, *variant, *maxDrop)
+	rep, err := store.DetectDriftWindow(entries, *variant, *maxDrop, *window)
 	if err != nil {
 		return failCLI(err)
 	}

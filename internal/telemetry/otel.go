@@ -7,6 +7,8 @@ import (
 	"evalcircuit/internal/eval"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -22,9 +24,10 @@ type otelAttr struct {
 	Value attrValue `json:"value"`
 }
 
+// Per OTLP/JSON proto3 mapping, int64 fields (intValue) MUST be JSON strings.
 type attrValue struct {
 	StringValue *string  `json:"stringValue,omitempty"`
-	IntValue    *int64   `json:"intValue,omitempty"`
+	IntValue    *string  `json:"intValue,omitempty"`
 	DoubleValue *float64 `json:"doubleValue,omitempty"`
 	BoolValue   *bool    `json:"boolValue,omitempty"`
 }
@@ -92,7 +95,8 @@ type otelScope struct {
 
 func strAttr(k, v string) otelAttr { return otelAttr{Key: k, Value: attrValue{StringValue: &v}} }
 func intAttr(k string, v int64) otelAttr {
-	return otelAttr{Key: k, Value: attrValue{IntValue: &v}}
+	s := strconv.FormatInt(v, 10)
+	return otelAttr{Key: k, Value: attrValue{IntValue: &s}}
 }
 func dblAttr(k string, v float64) otelAttr {
 	return otelAttr{Key: k, Value: attrValue{DoubleValue: &v}}
@@ -112,6 +116,10 @@ func BuildOTLPPayload(rep eval.Report) OTLPPayload {
 		ts = time.Now().UTC()
 	}
 	baseNano := ts.UnixNano()
+	rootDurNano := int64(rep.DurationMS * 1e6)
+	if rootDurNano < 0 {
+		rootDurNano = 0
+	}
 	traceID := deterministicID(fmt.Sprintf("%s/%s/%d", rep.Suite, rep.DatasetHash, baseNano), 16)
 	rootSpanID := deterministicID("root/"+traceID, 8)
 	version := "0.2.0"
@@ -138,7 +146,7 @@ func BuildOTLPPayload(rep eval.Report) OTLPPayload {
 		SpanID:            rootSpanID,
 		Name:              "evalcircuit.run",
 		StartTimeUnixNano: fmt.Sprintf("%d", baseNano),
-		EndTimeUnixNano:   fmt.Sprintf("%d", baseNano),
+		EndTimeUnixNano:   fmt.Sprintf("%d", baseNano+rootDurNano),
 		Attributes: []otelAttr{
 			boolAttr("evalcircuit.gate_passed", rep.GatePassed),
 			strAttr("evalcircuit.dataset_hash", rep.DatasetHash),
@@ -222,7 +230,7 @@ func BuildOTLPPayload(rep eval.Report) OTLPPayload {
 	}
 }
 
-// WriteOTLPJSON writes the redacted OTLP/JSON export to path with 0600 permissions.
+// WriteOTLPJSON atomically writes the redacted OTLP/JSON export to path with 0600 permissions.
 func WriteOTLPJSON(path string, rep eval.Report) error {
 	payload := BuildOTLPPayload(rep)
 	raw, err := json.MarshalIndent(payload, "", "  ")
@@ -230,5 +238,29 @@ func WriteOTLPJSON(path string, rep eval.Report) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return os.WriteFile(path, raw, 0600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".otel-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, path)
 }

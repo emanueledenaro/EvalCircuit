@@ -122,6 +122,7 @@ func TestServeConfigAndHardenedDashboard(t *testing.T) {
 	}{
 		{"evil origin", "http://evil.example.com", "Bearer tok-123", "application/json", http.StatusForbidden},
 		{"missing auth", "http://127.0.0.1:8080", "", "application/json", http.StatusUnauthorized},
+		{"raw token without Bearer prefix", "http://127.0.0.1:8080", "tok-123", "application/json", http.StatusUnauthorized},
 		{"text/plain", "http://127.0.0.1:8080", "Bearer tok-123", "text/plain", http.StatusUnsupportedMediaType},
 		{"valid request", "http://127.0.0.1:8080", "Bearer tok-123", "application/json", http.StatusOK},
 	} {
@@ -140,6 +141,14 @@ func TestServeConfigAndHardenedDashboard(t *testing.T) {
 				t.Fatalf("%s: got %d (%s), want %d", tc.name, rec.Code, strings.TrimSpace(rec.Body.String()), tc.want)
 			}
 		})
+	}
+
+	// Directory listing without index.html must return 404.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for directory without index.html, got %d", rec.Code)
 	}
 }
 

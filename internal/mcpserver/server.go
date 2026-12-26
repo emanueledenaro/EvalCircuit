@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"evalcircuit/internal/eval"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -38,6 +39,11 @@ type CalibrateInput struct {
 	ReportJSON  string `json:"report_json" jsonschema:"EvalCircuit report JSON containing judge verdicts"`
 	JudgeID     string `json:"judge_id" jsonschema:"ID of the judge grader to calibrate"`
 	ReviewsJSON string `json:"reviews_json" jsonschema:"Human review labels JSON bound to output hashes"`
+}
+
+type HandoffInput struct {
+	SuiteJSON     string `json:"suite_json" jsonschema:"Version 1 suite configuration as JSON; no secrets or unredacted production data"`
+	TargetVariant string `json:"target_variant,omitempty" jsonschema:"Optional variant ID to generate commands for; defaults to the last variant in the suite"`
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, any, error) {
@@ -78,6 +84,17 @@ func parseReport(s string) (eval.Report, error) {
 		return rep, err
 	}
 	return rep, nil
+}
+
+func parseReviews(s string) (map[string]eval.Review, error) {
+	if len(s) > maxMCPJSONBytes {
+		return nil, fmt.Errorf("reviews JSON exceeds %d bytes", maxMCPJSONBytes)
+	}
+	var revs map[string]eval.Review
+	if err := eval.Decode(strings.NewReader(s), &revs); err != nil {
+		return nil, err
+	}
+	return revs, nil
 }
 
 func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
@@ -185,8 +202,8 @@ func BuildServer() *mcp.Server {
 			opt.Baseline = &base
 		}
 		if in.ReviewsJSON != "" {
-			var revs map[string]eval.Review
-			if err := eval.Decode(strings.NewReader(in.ReviewsJSON), &revs); err != nil {
+			revs, err := parseReviews(in.ReviewsJSON)
+			if err != nil {
 				return errResult("invalid reviews_json: " + err.Error())
 			}
 			opt.Reviews = revs
@@ -196,11 +213,34 @@ func BuildServer() *mcp.Server {
 			return errResult(err.Error())
 		}
 		limitations := []string{}
+		hasJudge := false
 		for _, g := range s.Graders {
 			if g.Type == "judge" {
-				limitations = append(limitations, "judge grader cannot call external LLM endpoints in offline MCP mode; run CLI with --allow-network")
+				hasJudge = true
 				break
 			}
+		}
+		if !hasJudge {
+			for _, c := range s.Cases {
+				if opt.Split != "all" && c.Split != opt.Split {
+					continue
+				}
+				if opt.Split == "all" && c.Split == "live" {
+					continue
+				}
+				for _, g := range c.Graders {
+					if g.Type == "judge" {
+						hasJudge = true
+						break
+					}
+				}
+				if hasJudge {
+					break
+				}
+			}
+		}
+		if hasJudge {
+			limitations = append(limitations, "judge grader cannot call external LLM endpoints in offline MCP mode; run CLI with --allow-network")
 		}
 		out := map[string]any{
 			"report": rep,
@@ -225,7 +265,7 @@ func BuildServer() *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "diff_reports",
-		Description: "Compare two reports and list per-case regressions (pass->fail), improvements (fail->pass), and McNemar exact p-value.",
+		Description: "Verify compatibility and integrity of two reports, then list per-case regressions (pass->fail), improvements (fail->pass), and McNemar exact p-value.",
 		Annotations: readOnlyAnnotations("Diff Reports"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in DiffInput) (*mcp.CallToolResult, any, error) {
 		base, err := parseReport(in.BaselineReportJSON)
@@ -236,9 +276,21 @@ func BuildServer() *mcp.Server {
 		if err != nil {
 			return errResult("invalid candidate_report_json: " + err.Error())
 		}
+		if err := eval.VerifyBaselineIntegrity(base, nil, false); err != nil {
+			return errResult("baseline integrity check failed: " + err.Error())
+		}
+		if err := eval.VerifyBaselineIntegrity(cand, nil, false); err != nil {
+			return errResult("candidate integrity check failed: " + err.Error())
+		}
+		if base.Split != cand.Split || base.DatasetHash != cand.DatasetHash || base.GradingHash != cand.GradingHash || base.PolicyHash != cand.PolicyHash {
+			return errResult("reports are incompatible: split, dataset_hash, grading_hash, or policy_hash differ")
+		}
 		return jsonResult(map[string]any{
 			"baseline_suite":  base.Suite,
 			"candidate_suite": cand.Suite,
+			"split":           cand.Split,
+			"dataset_hash":    cand.DatasetHash,
+			"policy_hash":     cand.PolicyHash,
 			"diffs":           eval.ComputeVariantDiffs(base, cand),
 		})
 	})
@@ -252,8 +304,8 @@ func BuildServer() *mcp.Server {
 		if err != nil {
 			return errResult("invalid report_json: " + err.Error())
 		}
-		var revs map[string]eval.Review
-		if err := eval.Decode(strings.NewReader(in.ReviewsJSON), &revs); err != nil {
+		revs, err := parseReviews(in.ReviewsJSON)
+		if err != nil {
 			return errResult("invalid reviews_json: " + err.Error())
 		}
 		cal, err := eval.Calibrate(rep, in.JudgeID, revs)
@@ -265,14 +317,18 @@ func BuildServer() *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "production_handoff",
-		Description: "Generate exact CLI commands matching the validated suite's real variant IDs, endpoints, credential bindings, and human-approval checklist. Never deploys or spends money.",
+		Description: "Generate exact CLI commands (baseline signing + release gate) matching the validated suite's real variant IDs, endpoints, credential bindings, and human-approval checklist. Never deploys or spends money.",
 		Annotations: readOnlyAnnotations("Production Handoff"),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in SuiteInput) (*mcp.CallToolResult, any, error) {
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in HandoffInput) (*mcp.CallToolResult, any, error) {
 		s, err := parseSuite(in.SuiteJSON)
 		if err != nil {
 			return errResult(err.Error())
 		}
-		return jsonResult(buildProductionHandoff(s))
+		handoff, err := buildProductionHandoff(s, in.TargetVariant)
+		if err != nil {
+			return errResult(err.Error())
+		}
+		return jsonResult(handoff)
 	})
 
 	server.AddPrompt(&mcp.Prompt{
@@ -306,7 +362,7 @@ func BuildServer() *mcp.Server {
 	server.AddResource(&mcp.Resource{
 		URI:         "evalcircuit://schema/suite-v1",
 		Name:        "suite-v1-template",
-		Description: "Minimal valid EvalCircuit v1 JSON suite template",
+		Description: "Minimal valid EvalCircuit v1 JSON suite example template",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		b, _ := json.MarshalIndent(starterBlueprintSuite(), "", "  ")
@@ -374,6 +430,7 @@ func starterBlueprintSuite() map[string]any {
 }
 
 func summarizeFailures(rep eval.Report) map[string]any {
+	byVariant := map[string]int{}
 	byGrader := map[string]int{}
 	byCategory := map[string]int{}
 	byErrorKind := map[string]int{}
@@ -384,6 +441,7 @@ func summarizeFailures(rep eval.Report) map[string]any {
 			continue
 		}
 		totalFailed++
+		byVariant[t.Variant]++
 		byCategory[t.Category]++
 		if t.Critical {
 			criticalCases[t.Variant+"/"+t.Case] = true
@@ -410,31 +468,119 @@ func summarizeFailures(rep eval.Report) map[string]any {
 		"total_trials":   len(rep.Trials),
 		"failed_trials":  totalFailed,
 		"critical_fails": critList,
+		"by_variant":     byVariant,
 		"by_grader":      byGrader,
 		"by_category":    byCategory,
 		"by_error_kind":  byErrorKind,
 	}
 }
 
-func buildProductionHandoff(s eval.Suite) map[string]any {
+func collectVariantNetworkFlags(v eval.Variant, allowHosts map[string]bool, bindKeys map[string]string, allowOfficialAnth *bool) {
+	switch v.Provider {
+	case "anthropic":
+		if v.Endpoint == "" {
+			*allowOfficialAnth = true
+			ref := v.KeyEnv
+			if ref == "" {
+				ref = "ANTHROPIC_API_KEY"
+			}
+			bindKeys[ref+"@api.anthropic.com"] = "ANTHROPIC_API_KEY"
+		} else if u, err := url.Parse(v.Endpoint); err == nil && u.Host != "" {
+			allowHosts[u.Host] = true
+			ref := v.KeyEnv
+			if ref == "" {
+				ref = "ANTHROPIC_API_KEY"
+			}
+			bindKeys[ref+"@"+strings.ToLower(u.Host)] = "ANTHROPIC_API_KEY"
+		}
+	case "openai":
+		if v.Endpoint == "" {
+			allowHosts["api.openai.com"] = true
+			ref := v.KeyEnv
+			if ref == "" {
+				ref = "OPENAI_API_KEY"
+			}
+			bindKeys[ref+"@api.openai.com"] = "OPENAI_API_KEY"
+		} else if u, err := url.Parse(v.Endpoint); err == nil && u.Host != "" {
+			allowHosts[u.Host] = true
+			if v.KeyEnv != "" {
+				bindKeys[v.KeyEnv+"@"+strings.ToLower(u.Host)] = "<ENV_VAR_NAME>"
+			}
+		}
+	case "http":
+		if u, err := url.Parse(v.Endpoint); err == nil && u.Host != "" {
+			allowHosts[u.Host] = true
+			if v.KeyEnv != "" {
+				bindKeys[v.KeyEnv+"@"+strings.ToLower(u.Host)] = "<ENV_VAR_NAME>"
+			}
+		}
+	}
+}
+
+func buildProductionHandoff(s eval.Suite, targetVariant string) (map[string]any, error) {
 	chosen := s.Variants[len(s.Variants)-1]
-	extraFlags := []string{}
-	bindNotes := []string{}
+	if targetVariant != "" {
+		found := false
+		for _, v := range s.Variants {
+			if v.ID == targetVariant {
+				chosen = v
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("target_variant %q not found in suite", targetVariant)
+		}
+	}
+
 	hasHuman := false
+	hasJudge := false
 	for _, g := range s.Graders {
 		if g.Type == "human" {
 			hasHuman = true
 		}
+		if g.Type == "judge" {
+			hasJudge = true
+		}
 	}
-	if chosen.Endpoint != "" {
-		extraFlags = append(extraFlags, "--allow-host <host:port>")
+	for _, c := range s.Cases {
+		for _, g := range c.Graders {
+			if g.Type == "human" {
+				hasHuman = true
+			}
+			if g.Type == "judge" {
+				hasJudge = true
+			}
+		}
 	}
-	if chosen.KeyEnv != "" {
-		extraFlags = append(extraFlags, fmt.Sprintf("--bind-key %s=<ENV_VAR_NAME>", chosen.KeyEnv))
-		bindNotes = append(bindNotes, fmt.Sprintf("Bind credential reference %q explicitly to an operator-approved env var.", chosen.KeyEnv))
+
+	allowHosts := map[string]bool{}
+	bindKeys := map[string]string{}
+	allowOfficialAnth := false
+	collectVariantNetworkFlags(chosen, allowHosts, bindKeys, &allowOfficialAnth)
+	if hasJudge && s.Judge != nil {
+		collectVariantNetworkFlags(*s.Judge, allowHosts, bindKeys, &allowOfficialAnth)
 	}
-	if s.Judge != nil && s.Judge.KeyEnv != "" {
-		extraFlags = append(extraFlags, fmt.Sprintf("--bind-key %s=<JUDGE_ENV_VAR_NAME>", s.Judge.KeyEnv))
+
+	extraFlags := []string{}
+	if allowOfficialAnth {
+		extraFlags = append(extraFlags, "--allow-official-anthropic")
+	}
+	hosts := make([]string, 0, len(allowHosts))
+	for h := range allowHosts {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		extraFlags = append(extraFlags, "--allow-host "+h)
+	}
+	bKeys := make([]string, 0, len(bindKeys))
+	for k := range bindKeys {
+		bKeys = append(bKeys, k)
+	}
+	sort.Strings(bKeys)
+	for _, k := range bKeys {
+		extraFlags = append(extraFlags, fmt.Sprintf("--bind-key %s=%s", k, bindKeys[k]))
 	}
 	if hasHuman {
 		extraFlags = append(extraFlags, "--reviews reviews.json")
@@ -443,7 +589,13 @@ func buildProductionHandoff(s eval.Suite) map[string]any {
 	if len(extraFlags) > 0 {
 		flagTail = " " + strings.Join(extraFlags, " ")
 	}
-	cmd := fmt.Sprintf(
+
+	baselineCmd := fmt.Sprintf(
+		"evalcircuit run --config suite.json --split holdout --variant %s --allow-network --max-budget-usd <LIMIT> --sign-key-env <SIGN_KEY_ENV>%s --out approved.json",
+		chosen.ID,
+		flagTail,
+	)
+	gateCmd := fmt.Sprintf(
 		"evalcircuit run --config suite.json --split holdout --variant %s --baseline approved.json --require-real --allow-network --max-budget-usd <LIMIT> --baseline-key-env <SIGN_KEY_ENV> --require-signed-baseline%s --out report.json",
 		chosen.ID,
 		flagTail,
@@ -453,19 +605,20 @@ func buildProductionHandoff(s eval.Suite) map[string]any {
 		variantIDs = append(variantIDs, v.ID)
 	}
 	q := eval.CheckDatasetQuality(s)
-	required := append([]string{
-		"Human process owner must review and approve expected answers and thresholds before creating approved.json.",
+	required := []string{
+		"Human process owner must review and approve expected answers and thresholds before running baseline_command to create signed approved.json.",
 		"Replace replay variants with real staging/read-only providers before running --require-real.",
-		"Keep --allow-network, credentials, and signing keys strictly in protected CI environments (never inside suite.json or MCP).",
+		"Keep --allow-network, host-scoped --bind-key credentials, and HMAC signing keys strictly in protected CI environments (never inside suite.json or MCP).",
 		"Configure branch protection so exit code 1 (operational/security) or 2 (quality gate) blocks merges.",
-	}, bindNotes...)
-	return map[string]any{
-		"suite":           s.Name,
-		"variants":        variantIDs,
-		"target_variant":  chosen.ID,
-		"command":         cmd,
-		"exit_codes":      map[string]string{"0": "pass", "1": "configuration, security, integrity, budget, cancelled, or provider error", "2": "quality gate blocked"},
-		"dataset_quality": q,
-		"required":        required,
 	}
+	return map[string]any{
+		"suite":            s.Name,
+		"variants":         variantIDs,
+		"target_variant":   chosen.ID,
+		"baseline_command": baselineCmd,
+		"command":          gateCmd,
+		"exit_codes":       map[string]string{"0": "pass", "1": "configuration, security, integrity, budget, cancelled, or provider error", "2": "quality gate blocked"},
+		"dataset_quality":  q,
+		"required":         required,
+	}, nil
 }

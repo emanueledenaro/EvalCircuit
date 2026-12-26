@@ -19,6 +19,7 @@ func TestBuildAndWriteOTLPPayload_RedactsRawOutput(t *testing.T) {
 		DatasetHash: "abc123",
 		PolicyHash:  "pol456",
 		Timestamp:   time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC),
+		DurationMS:  420,
 		GatePassed:  false,
 		FailureKind: eval.ErrorKindQuality,
 		Stats: []eval.Stats{{
@@ -42,12 +43,16 @@ func TestBuildAndWriteOTLPPayload_RedactsRawOutput(t *testing.T) {
 	if strings.Contains(string(raw), "SUPER_SECRET_PII_OUTPUT") {
 		t.Fatal("raw trial output leaked into OTLP export")
 	}
+	if !strings.Contains(string(raw), `"intValue": "1"`) {
+		t.Fatalf("expected OTLP/JSON proto3 string encoding for intValue, got:\n%s", string(raw))
+	}
 	var parsed OTLPPayload
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.ResourceSpans) != 1 || len(parsed.ResourceSpans[0].ScopeSpans[0].Spans) != 2 {
-		t.Fatalf("expected root + 1 trial span, got %+v", parsed.ResourceSpans)
+	spans := parsed.ResourceSpans[0].ScopeSpans[0].Spans
+	if len(spans) != 2 || spans[0].EndTimeUnixNano == spans[0].StartTimeUnixNano {
+		t.Fatalf("expected root span with non-zero duration + 1 trial span, got %+v", spans)
 	}
 	if len(parsed.ResourceMetrics[0].ScopeMetrics[0].Metrics) != 4 {
 		t.Fatalf("expected 4 metrics, got %d", len(parsed.ResourceMetrics[0].ScopeMetrics[0].Metrics))

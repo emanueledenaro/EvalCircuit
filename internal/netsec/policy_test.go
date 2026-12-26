@@ -393,7 +393,14 @@ func TestAuthorizeIPBlocklistAndOptIns(t *testing.T) {
 	defaultPol, _ := NewPolicy(PolicyConfig{})
 	loopbackPol, _ := NewPolicy(PolicyConfig{AllowLoopback: true})
 	privatePol, _ := NewPolicy(PolicyConfig{AllowPrivateNet: true})
-	cidrPol, _ := NewPolicy(PolicyConfig{AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("169.254.169.254/32")}})
+	cidrPol, _ := NewPolicy(PolicyConfig{AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/32")}})
+	if _, err := NewPolicy(PolicyConfig{AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}); err == nil {
+		t.Fatalf("expected /0 wildcard CIDR to be rejected")
+	}
+	imdsPol, _ := NewPolicy(PolicyConfig{AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("169.254.169.254/32")}})
+	if err := imdsPol.AuthorizeIP(netip.MustParseAddr("169.254.169.254"), ""); !errors.Is(err, ErrIPBlocked) {
+		t.Fatalf("IMDS must remain unconditionally blocked even with AllowCIDRs, got %v", err)
+	}
 
 	var nilPol *Policy
 	if err := nilPol.AuthorizeIP(netip.MustParseAddr("93.184.216.34"), ""); !errors.Is(err, ErrNetworkDisabled) {
@@ -411,11 +418,11 @@ func TestAuthorizeIPBlocklistAndOptIns(t *testing.T) {
 	}
 
 	type ipCase struct {
-		ip             string
-		allowDefault   bool
-		allowLoopback  bool
-		allowPrivate   bool
-		allowMetaCIDR  bool
+		ip            string
+		allowDefault  bool
+		allowLoopback bool
+		allowPrivate  bool
+		allowMetaCIDR bool
 	}
 	matrix := []ipCase{
 		// Public unicast
@@ -430,23 +437,23 @@ func TestAuthorizeIPBlocklistAndOptIns(t *testing.T) {
 		{"::1", false, true, false, false},
 		{"::ffff:127.0.0.1", false, true, false, false},
 
-		// Cloud metadata & link-local (MUST stay blocked even when AllowPrivateNet == true!)
-		{"169.254.169.254", false, false, false, true},
+		// Cloud metadata & link-local (unconditionally blocked even when AllowPrivateNet or AllowCIDRs is set!)
+		{"169.254.169.254", false, false, false, false},
 		{"169.254.169.253", false, false, false, false},
 		{"169.254.0.1", false, false, false, false},
-		{"::ffff:169.254.169.254", false, false, false, true},
+		{"::ffff:169.254.169.254", false, false, false, false},
 		{"fe80::1", false, false, false, false},
 		{"fd00:ec2::254", false, false, false, false},
 		{"100.100.100.200", false, false, false, false},
 
 		// Private networks (RFC 1918, CGNAT, ULA)
-		{"10.0.0.1", false, false, true, false},
+		{"10.0.0.1", false, false, true, true},
 		{"172.16.0.1", false, false, true, false},
 		{"192.168.1.1", false, false, true, false},
 		{"100.64.0.1", false, false, true, false},
 		{"fc00::1", false, false, true, false},
 		{"fd12:3456::1", false, false, true, false},
-		{"::ffff:10.0.0.1", false, false, true, false},
+		{"::ffff:10.0.0.1", false, false, true, true},
 
 		// Unspecified, broadcast, multicast, reserved, doc, benchmark, NAT64, deprecated IPv6
 		{"0.0.0.0", false, false, false, false},

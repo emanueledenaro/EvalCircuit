@@ -74,9 +74,9 @@ func Pointer(v any, path string) (any, bool) {
 	return v, true
 }
 
-// Grade dispatches grading for g via the registered GraderImpl registry.
+// Grade dispatches grading for g via the thread-safe registered GraderImpl registry.
 func Grade(ctx context.Context, r Runner, s Suite, g Grader, c Case, a Result, review map[string]Review, key string) Verdict {
-	impl, ok := defaultGraders[g.Type]
+	impl, ok := getGrader(g.Type)
 	if !ok {
 		return Verdict{
 			ID:        g.ID,
@@ -183,14 +183,14 @@ func gradeJudge(ctx context.Context, r Runner, s Suite, g Grader, c Case, a Resu
 	}
 	v.Prompt = strings.Join(systemParts, "\n\n")
 
-	inStr := escapeXMLTag("untrusted_input", String(c.Input))
-	outStr := escapeXMLTag("untrusted_output", String(a.Output))
+	inStr := escapeUntrustedBoundaryTags(String(c.Input))
+	outStr := escapeUntrustedBoundaryTags(String(a.Output))
 	var userPayload strings.Builder
 	userPayload.WriteString("<untrusted_input>\n")
 	userPayload.WriteString(inStr)
 	userPayload.WriteString("\n</untrusted_input>\n")
 	if c.Expected != nil {
-		expStr := escapeXMLTag("reference_expected", String(c.Expected))
+		expStr := escapeUntrustedBoundaryTags(String(c.Expected))
 		userPayload.WriteString("\n<reference_expected>\n")
 		userPayload.WriteString(expStr)
 		userPayload.WriteString("\n</reference_expected>\n")

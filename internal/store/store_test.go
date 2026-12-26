@@ -65,3 +65,29 @@ func TestLocalStore_SaveListDatasetVersioningAndDrift(t *testing.T) {
 		t.Fatal("expected error with fewer than 2 runs")
 	}
 }
+
+func TestDrift_CriticalSpikeIncompatibleFilterAndCostDrift(t *testing.T) {
+	cLow := 0.01
+	cHigh := 0.05
+	t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	entries := []RunEntry{
+		// Incompatible dataset hash -> must be skipped.
+		{ID: "0", Timestamp: t0, DatasetHash: "OLD_DH", GradingHash: "gh", PolicyHash: "ph", Variants: []VariantSummary{{Variant: "v", Provider: "openai", Accuracy: 10, CriticalFailures: 99}}},
+		// Operational failure -> must be skipped.
+		{ID: "1", Timestamp: t0.Add(time.Minute), DatasetHash: "dh", GradingHash: "gh", PolicyHash: "ph", FailureKind: eval.ErrorKindProvider, Variants: []VariantSummary{{Variant: "v", Provider: "openai", Accuracy: 0}}},
+		// Comparable series [crit=1, crit=0, crit=10] + cost jump $0.01 -> $0.05.
+		{ID: "2", Timestamp: t0.Add(2 * time.Minute), DatasetHash: "dh", GradingHash: "gh", PolicyHash: "ph", Variants: []VariantSummary{{Variant: "v", Provider: "openai", Accuracy: 90, CriticalFailures: 1, CostPerCorrect: &cLow}}},
+		{ID: "3", Timestamp: t0.Add(3 * time.Minute), DatasetHash: "dh", GradingHash: "gh", PolicyHash: "ph", Variants: []VariantSummary{{Variant: "v", Provider: "openai", Accuracy: 90, CriticalFailures: 0, CostPerCorrect: &cLow}}},
+		{ID: "4", Timestamp: t0.Add(4 * time.Minute), DatasetHash: "dh", GradingHash: "gh", PolicyHash: "ph", Variants: []VariantSummary{{Variant: "v", Provider: "openai", Accuracy: 90, CriticalFailures: 10, CostPerCorrect: &cHigh}}},
+	}
+	rep, err := DetectDrift(entries, "v", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.DriftDetected || rep.SkippedIncompatible != 2 || rep.RunsAnalyzed != 3 {
+		t.Fatalf("expected critical+cost drift with 2 skipped, got %+v", rep)
+	}
+	if len(rep.Reasons) < 2 {
+		t.Fatalf("expected both critical failure and cost drift reasons, got %+v", rep.Reasons)
+	}
+}

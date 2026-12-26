@@ -97,13 +97,13 @@ func TestMCP_ToolsPromptsResourcesAndAnnotations(t *testing.T) {
 	}
 	repRaw, _ := json.Marshal(runOut["report"])
 
-	// 4) diagnose_failures groups failures
+	// 4) diagnose_failures groups failures including by_variant
 	diag, isErr := callToolJSON(t, cs, "diagnose_failures", map[string]any{"report_json": string(repRaw)})
-	if isErr || diag["failed_trials"].(float64) != 4 {
+	if isErr || diag["failed_trials"].(float64) != 4 || diag["by_variant"] == nil {
 		t.Fatalf("diagnose_failures unexpected: %+v", diag)
 	}
 
-	// 5) diff_reports compares baseline and candidate reports
+	// 5) diff_reports compares compatible reports and rejects incompatible ones
 	diffOut, isErr := callToolJSON(t, cs, "diff_reports", map[string]any{
 		"baseline_report_json":  string(repRaw),
 		"candidate_report_json": string(repRaw),
@@ -111,21 +111,36 @@ func TestMCP_ToolsPromptsResourcesAndAnnotations(t *testing.T) {
 	if isErr || diffOut["diffs"] == nil {
 		t.Fatalf("diff_reports failed: %+v", diffOut)
 	}
+	incompat := strings.Replace(string(repRaw), `"split":"holdout"`, `"split":"dev"`, 1)
+	if _, isErr := callToolJSON(t, cs, "diff_reports", map[string]any{
+		"baseline_report_json":  string(repRaw),
+		"candidate_report_json": incompat,
+	}); !isErr {
+		t.Fatal("expected diff_reports to reject incompatible splits")
+	}
 
-	// 6) production_handoff uses actual suite variant ID instead of hardcoded "candidate"
-	customSuite := strings.ReplaceAll(ordersJSON, `"candidate"`, `"prod-v7"`)
-	customSuite = strings.Replace(customSuite, `"baseline"`, `"legacy-v1"`, 1)
-	var parsed map[string]any
-	_ = json.Unmarshal([]byte(customSuite), &parsed)
-	// Fix replay keys in cases by using minimal suite JSON directly.
-	minimal := `{"version":1,"name":"x","objective":"y","accuracy_floor":90,"max_regression_pp":0,"repeats":1,"workers":1,"timeout_seconds":10,"variants":[{"id":"prod-v7","provider":"http","endpoint":"https://svc.example.com","key_env":"svc_tok"}],"graders":[{"id":"exact","type":"exact"}],"cases":[{"id":"c1","split":"holdout","category":"ord","critical":true,"input":"a","expected":"b"}]}`
+	// 5b) run_replay flags offline_limitations when judge is in Case.Graders
+	perCaseJudgeSuite := `{"version":1,"name":"j","objective":"y","accuracy_floor":90,"max_regression_pp":0,"repeats":1,"workers":1,"timeout_seconds":10,"variants":[{"id":"c","provider":"replay"}],"graders":[{"id":"e","type":"exact"}],"judge":{"id":"j","provider":"http","endpoint":"https://judge.example.com/eval"},"cases":[{"id":"c1","split":"holdout","category":"ord","input":"a","expected":"a","graders":[{"id":"sem","type":"judge","rubric":"check"}],"replay":{"c":{"output":"a"}}}]}`
+	perCaseOut, isErr := callToolJSON(t, cs, "run_replay", map[string]any{"suite_json": perCaseJudgeSuite})
+	if isErr || perCaseOut["offline_limitations"] == nil {
+		t.Fatalf("expected offline_limitations for per-case judge, got %+v", perCaseOut)
+	}
+
+	// 6) production_handoff uses actual suite variant ID, real host:port, judge endpoint, and host-scoped bind-key
+	minimal := `{"version":1,"name":"x","objective":"y","accuracy_floor":90,"max_regression_pp":0,"repeats":1,"workers":1,"timeout_seconds":10,"variants":[{"id":"prod-v7","provider":"http","endpoint":"https://svc.example.com:8443/eval","key_env":"svc_tok"}],"graders":[{"id":"exact","type":"exact"}],"judge":{"id":"j","provider":"http","endpoint":"https://judge.example.com:9443/eval","key_env":"j_tok"},"cases":[{"id":"c1","split":"holdout","category":"ord","critical":true,"input":"a","expected":"b","graders":[{"id":"sem","type":"judge","rubric":"ok"},{"id":"hum","type":"human"}]}]}`
 	handoff, isErr := callToolJSON(t, cs, "production_handoff", map[string]any{"suite_json": minimal})
 	if isErr {
 		t.Fatalf("production_handoff error: %+v", handoff)
 	}
 	cmdStr, _ := handoff["command"].(string)
-	if !strings.Contains(cmdStr, "--variant prod-v7") || !strings.Contains(cmdStr, "--bind-key svc_tok=") {
-		t.Fatalf("production_handoff did not emit real variant/binding: %q", cmdStr)
+	baseStr, _ := handoff["baseline_command"].(string)
+	if !strings.Contains(cmdStr, "--variant prod-v7") ||
+		!strings.Contains(cmdStr, "--allow-host svc.example.com:8443") ||
+		!strings.Contains(cmdStr, "--allow-host judge.example.com:9443") ||
+		!strings.Contains(cmdStr, "--bind-key svc_tok@svc.example.com:8443=") ||
+		!strings.Contains(cmdStr, "--reviews reviews.json") ||
+		!strings.Contains(baseStr, "--sign-key-env") {
+		t.Fatalf("production_handoff missing real host/binding/baseline cmd: cmd=%q base=%q", cmdStr, baseStr)
 	}
 
 	// 7) run_replay refuses non-replay variant offline
