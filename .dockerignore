@@ -1,7 +1,12 @@
 .git
+.agents
 ui/node_modules
 ui/dist
 reports
 .env
 *.secret.json
 *.local.json
+/evalcircuit
+*.report.json
+candidate.json
+approved.json
