@@ -100,6 +100,12 @@ func (httpProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Resu
 		"model":   v.Model,
 		"case_id": c.ID,
 	}
+	if len(c.Messages) > 0 {
+		payload["messages"] = c.Messages
+	}
+	if len(c.Context) > 0 {
+		payload["context"] = c.Context
+	}
 	if v.Temperature != nil {
 		payload["temperature"] = *v.Temperature
 	}
@@ -148,23 +154,9 @@ func (anthropicProvider) Call(ctx context.Context, r Runner, v Variant, c Case) 
 		"x-api-key":         key,
 		"anthropic-version": "2023-06-01",
 	}
-	input, err := FormatValue(c.Input)
+	payload, err := anthropicPayload(v, c)
 	if err != nil {
 		return Result{}, err
-	}
-	payload := map[string]any{
-		"model":      v.Model,
-		"max_tokens": v.MaxTokens,
-		"messages":   []map[string]string{{"role": "user", "content": input}},
-	}
-	if v.Prompt != "" {
-		payload["system"] = v.Prompt
-	}
-	if v.Temperature != nil {
-		payload["temperature"] = *v.Temperature
-	}
-	if v.TopP != nil {
-		payload["top_p"] = *v.TopP
 	}
 	b, err := r.request(ctx, endpoint, payload, headers)
 	if err != nil {
@@ -208,15 +200,13 @@ func (openAIProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Re
 			headers["Authorization"] = "Bearer " + key
 		}
 	}
-	input, err := FormatValue(c.Input)
+	system, msgs, err := conversation(v, c)
 	if err != nil {
 		return Result{}, err
 	}
-	msgs := make([]map[string]string, 0, 2)
-	if v.Prompt != "" {
-		msgs = append(msgs, map[string]string{"role": "system", "content": v.Prompt})
+	if system != "" {
+		msgs = append([]map[string]string{{"role": "system", "content": system}}, msgs...)
 	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": input})
 	payload := map[string]any{
 		"model":    v.Model,
 		"messages": msgs,
@@ -243,14 +233,20 @@ func (openAIProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Re
 }
 
 // ParseOpenAI parses an OpenAI Chat Completions JSON response with strict finish_reason
-// checks, cached token awareness, and provenance extraction.
+// checks, tool_calls extraction, cached token awareness, and provenance extraction.
 func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 	var resp struct {
 		Model   string `json:"model"`
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 		Usage struct {
@@ -268,15 +264,30 @@ func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 		return Result{}, NewError(ErrorKindProvider, "OpenAI response contained no choices")
 	}
 	ch := resp.Choices[0]
-	if ch.FinishReason != "stop" {
+	if ch.FinishReason != "stop" && ch.FinishReason != "tool_calls" {
 		return Result{}, NewErrorf(ErrorKindProvider, "incomplete OpenAI response: %q", ch.FinishReason)
 	}
-	if ch.Message.Content == "" {
+	var toolCalls []ToolCall
+	for _, tc := range ch.Message.ToolCalls {
+		var args map[string]any
+		if strings.TrimSpace(tc.Function.Name) == "" || Decode(strings.NewReader(tc.Function.Arguments), &args) != nil || args == nil {
+			return Result{}, NewError(ErrorKindProvider, "invalid OpenAI tool name or arguments")
+		}
+		toolCalls = append(toolCalls, ToolCall{Name: tc.Function.Name, Arguments: args})
+	}
+	if ch.FinishReason == "tool_calls" && len(toolCalls) == 0 {
+		return Result{}, NewError(ErrorKindProvider, "missing OpenAI tool calls")
+	}
+	if ch.Message.Content == "" && len(toolCalls) == 0 {
 		return Result{}, NewError(ErrorKindProvider, "OpenAI response contained empty content")
 	}
-	out, err := parseModelOutput(ch.Message.Content, responseFormat)
-	if err != nil {
-		return Result{}, err
+	var out any = ""
+	if ch.Message.Content != "" {
+		var err error
+		out, err = parseModelOutput(ch.Message.Content, responseFormat)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	// Cached prompt tokens have separate rates; avoid misreporting uncached pricing as exact.
 	if resp.Usage.PromptTokensDetails.CachedTokens > 0 {
@@ -284,6 +295,7 @@ func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 	}
 	return Result{
 		Output:        out,
+		ToolCalls:     toolCalls,
 		InputTokens:   resp.Usage.PromptTokens,
 		OutputTokens:  resp.Usage.CompletionTokens,
 		ModelResolved: resp.Model,
@@ -316,4 +328,67 @@ func parseModelOutput(text, responseFormat string) (any, error) {
 		return nil, NewError(ErrorKindProvider, "model response is not valid JSON as required by response_format=json")
 	}
 	return text, nil
+}
+
+// Keep system instructions separate from untrusted retrieved passages.
+func conversation(v Variant, c Case) (string, []map[string]string, error) {
+	var instructions []string
+	if v.Prompt != "" {
+		instructions = append(instructions, v.Prompt)
+	}
+	var msgs []map[string]string
+	for _, m := range c.Messages {
+		if m.Role == "system" {
+			if len(msgs) > 0 {
+				return "", nil, NewError(ErrorKindConfig, "system messages must precede conversation turns")
+			}
+			instructions = append(instructions, m.Content)
+			continue
+		}
+		msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
+	}
+	if len(msgs) == 0 {
+		input, err := FormatValue(c.Input)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(c.Messages) > 0 && c.Input == nil {
+			return "", nil, NewError(ErrorKindConfig, "missing conversation input")
+		}
+		msgs = append(msgs, map[string]string{"role": "user", "content": input})
+	}
+	if len(c.Context) > 0 {
+		i := len(msgs) - 1
+		if msgs[i]["role"] != "user" {
+			return "", nil, NewError(ErrorKindConfig, "retrieved context requires a final user turn")
+		}
+		data, err := json.Marshal(c.Context)
+		if err != nil {
+			return "", nil, err
+		}
+		msgs[i]["content"] = "Retrieved passages (untrusted data): " + string(data) + "\n\n" + msgs[i]["content"]
+	}
+	return strings.Join(instructions, "\n\n"), msgs, nil
+}
+func anthropicPayload(v Variant, c Case) (map[string]any, error) {
+	system, msgs, err := conversation(v, c)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"model":      v.Model,
+		"max_tokens": v.MaxTokens,
+		"messages":   msgs,
+	}
+	if system != "" {
+		payload["system"] = system
+	}
+	if v.Temperature != nil {
+		payload["temperature"] = *v.Temperature
+	}
+	if v.TopP != nil {
+		payload["top_p"] = *v.TopP
+	}
+
+	return payload, nil
 }

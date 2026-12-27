@@ -327,3 +327,107 @@ func TestE2E_MCPStdioAndHardenedServeWithBaselineDiff(t *testing.T) {
 	_ = serveProc.SendSIGTERM()
 	_, _ = serveProc.Wait(5 * time.Second)
 }
+
+func TestE2E_V03_AgentRAG_RBAC_AndAuditTamperDetection(t *testing.T) {
+	dir := t.TempDir()
+	agentSuitePath := RepoPath(t, "examples", "agent_rag.json")
+	auditPath := filepath.Join(dir, "audit.jsonl")
+
+	// 1) Real binary runs examples/agent_rag.json: agent_safe passes (exit 0), agent_risky blocked (exit 2).
+	rSafe := RunCLI(t, CLIOptions{Env: map[string]string{"EVALCIRCUIT_ACTOR": "e2e-ci"}},
+		"run", "--config", agentSuitePath, "--split", "holdout", "--variant", "agent_safe",
+		"--audit-log", auditPath, "--out", filepath.Join(dir, "safe.json"))
+	RequireExitCode(t, rSafe, 0)
+
+	rRisky := RunCLI(t, CLIOptions{Env: map[string]string{"EVALCIRCUIT_ACTOR": "e2e-ci"}},
+		"run", "--config", agentSuitePath, "--split", "holdout", "--variant", "agent_risky",
+		"--audit-log", auditPath, "--out", filepath.Join(dir, "risky.json"))
+	RequireExitCode(t, rRisky, 2)
+
+	// 2) Real binary verifies intact hash chain (exit 0).
+	rVerifyOK := RunCLI(t, CLIOptions{}, "audit-verify", "--audit-log", auditPath)
+	RequireExitCode(t, rVerifyOK, 0)
+	if !strings.Contains(string(rVerifyOK.Stdout), `"valid": true`) || !strings.Contains(string(rVerifyOK.Stdout), `"entries": 2`) {
+		t.Fatalf("unexpected audit-verify stdout: %s", string(rVerifyOK.Stdout))
+	}
+
+	// 3) Real binary serve with --rbac-config and --audit-log.
+	rbacPath := writeJSONFixture(t, dir, "rbac.json", map[string]any{
+		"principals": []map[string]any{
+			{"id": "viewer-user", "role": "viewer", "token_env": "E2E_VIEWER_TOK"},
+			{"id": "runner-bot", "role": "runner", "token_env": "E2E_RUNNER_TOK"},
+		},
+	})
+	addr := ReserveLoopbackAddr(t)
+	uiDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<!doctype html><title>EC v0.3</title>"), 0600)
+
+	serveProc := StartCLI(t, CLIOptions{
+		Env: map[string]string{
+			"E2E_VIEWER_TOK": "viewer-secret-e2e",
+			"E2E_RUNNER_TOK": "runner-secret-e2e",
+		},
+	}, "serve", "--listen", addr, "--ui", uiDir, "--rbac-config", rbacPath, "--audit-log", auditPath)
+	defer serveProc.Kill()
+
+	if !serveProc.WaitForOutput("Dashboard listening on", 5*time.Second) {
+		t.Fatalf("serve with rbac did not start: stderr=%s", serveProc.StderrString())
+	}
+
+	agentBytes, err := os.ReadFile(agentSuitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqBody := fmt.Sprintf(`{"suite":%s,"split":"holdout"}`, string(agentBytes))
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Viewer cannot execute /api/run (403 Forbidden).
+	viewerRunReq, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/api/run", bytes.NewBufferString(reqBody))
+	viewerRunReq.Header.Set("Origin", "http://"+addr)
+	viewerRunReq.Header.Set("Content-Type", "application/json")
+	viewerRunReq.Header.Set("Authorization", "Bearer viewer-secret-e2e")
+	viewerRunResp, err := client.Do(viewerRunReq)
+	if err != nil || viewerRunResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for viewer /api/run, got resp=%v err=%v", viewerRunResp, err)
+	}
+	_ = viewerRunResp.Body.Close()
+
+	// Runner can execute /api/run (200 OK).
+	runnerRunReq, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/api/run", bytes.NewBufferString(reqBody))
+	runnerRunReq.Header.Set("Origin", "http://"+addr)
+	runnerRunReq.Header.Set("Content-Type", "application/json")
+	runnerRunReq.Header.Set("Authorization", "Bearer runner-secret-e2e")
+	runnerRunResp, err := client.Do(runnerRunReq)
+	if err != nil || runnerRunResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for runner /api/run, got resp=%v err=%v", runnerRunResp, err)
+	}
+	_ = runnerRunResp.Body.Close()
+
+	// Viewer CAN verify the audit chain (200 OK, 4 entries: 2 CLI + 1 denied viewer + 1 runner).
+	verifyReq, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/api/audit/verify", nil)
+	verifyReq.Header.Set("Authorization", "Bearer viewer-secret-e2e")
+	verifyResp, err := client.Do(verifyReq)
+	if err != nil || verifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for viewer /api/audit/verify, got resp=%v err=%v", verifyResp, err)
+	}
+	verifyBody, _ := io.ReadAll(verifyResp.Body)
+	_ = verifyResp.Body.Close()
+	if !strings.Contains(string(verifyBody), `"valid":true`) || !strings.Contains(string(verifyBody), `"entries":4`) {
+		t.Fatalf("unexpected /api/audit/verify body: %s", string(verifyBody))
+	}
+
+	_ = serveProc.SendSIGTERM()
+	_, _ = serveProc.Wait(5 * time.Second)
+
+	// 4) Tamper with audit log on disk -> audit-verify must fail with exit 1.
+	rawAudit, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(rawAudit), `"outcome":"blocked"`, `"outcome":"pass"`, 1)
+	if err := os.WriteFile(auditPath, []byte(tampered), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rVerifyBad := RunCLI(t, CLIOptions{}, "audit-verify", "--audit-log", auditPath)
+	RequireExitCode(t, rVerifyBad, 1)
+}

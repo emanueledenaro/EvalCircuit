@@ -357,6 +357,17 @@ func decodeHTTPTargetResult(b []byte) (Result, error) {
 		}
 		res.LatencyMS = f
 	}
+	if rawTC, ok := obj["tool_calls"]; ok && rawTC != nil {
+		tcBytes, err := json.Marshal(rawTC)
+		if err != nil {
+			return Result{}, NewError(ErrorKindProvider, "invalid tool_calls in HTTP target response")
+		}
+		dTC := json.NewDecoder(bytes.NewReader(tcBytes))
+		dTC.UseNumber()
+		if err := dTC.Decode(&res.ToolCalls); err != nil {
+			return Result{}, NewError(ErrorKindProvider, "invalid tool_calls format in HTTP target response")
+		}
+	}
 	return res, nil
 }
 
@@ -393,8 +404,10 @@ func parseAnthropicWithFormat(b []byte, responseFormat string) (Result, error) {
 	var a struct {
 		Model   string `json:"model"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type  string         `json:"type"`
+			Text  string         `json:"text"`
+			Name  string         `json:"name"`
+			Input map[string]any `json:"input"`
 		} `json:"content"`
 		Stop  string `json:"stop_reason"`
 		Usage struct {
@@ -404,24 +417,40 @@ func parseAnthropicWithFormat(b []byte, responseFormat string) (Result, error) {
 			CacheWrite int  `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
-	if e := json.Unmarshal(b, &a); e != nil {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if e := d.Decode(&a); e != nil {
 		return Result{}, NewError(ErrorKindProvider, "invalid Anthropic response JSON")
 	}
-	if a.Stop != "end_turn" && a.Stop != "stop_sequence" {
+	if a.Stop != "end_turn" && a.Stop != "stop_sequence" && a.Stop != "tool_use" {
 		return Result{}, NewErrorf(ErrorKindProvider, "incomplete Anthropic response: %s", a.Stop)
 	}
 	var text strings.Builder
+	var toolCalls []ToolCall
 	for _, p := range a.Content {
-		if p.Type == "text" {
+		switch p.Type {
+		case "text":
 			text.WriteString(p.Text)
+		case "tool_use":
+			if strings.TrimSpace(p.Name) == "" || p.Input == nil {
+				return Result{}, NewError(ErrorKindProvider, "invalid Anthropic tool name or input")
+			}
+			toolCalls = append(toolCalls, ToolCall{Name: p.Name, Arguments: p.Input})
 		}
 	}
-	if text.Len() == 0 {
-		return Result{}, NewError(ErrorKindProvider, "Anthropic response contained no text output")
+	if a.Stop == "tool_use" && len(toolCalls) == 0 {
+		return Result{}, NewError(ErrorKindProvider, "missing Anthropic tool calls")
 	}
-	out, err := parseModelOutput(text.String(), responseFormat)
-	if err != nil {
-		return Result{}, err
+	if text.Len() == 0 && len(toolCalls) == 0 {
+		return Result{}, NewError(ErrorKindProvider, "Anthropic response contained no text or tool_use output")
+	}
+	var out any = ""
+	if text.Len() > 0 {
+		var err error
+		out, err = parseModelOutput(text.String(), responseFormat)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	// Cache rates are separate; do not pretend uncached-token pricing covers cached requests.
 	if a.Usage.CacheRead > 0 || a.Usage.CacheWrite > 0 {
@@ -429,6 +458,7 @@ func parseAnthropicWithFormat(b []byte, responseFormat string) (Result, error) {
 	}
 	return Result{
 		Output:        out,
+		ToolCalls:     toolCalls,
 		InputTokens:   a.Usage.Input,
 		OutputTokens:  a.Usage.Output,
 		ModelResolved: a.Model,

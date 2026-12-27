@@ -18,6 +18,9 @@ jobs:
       - run: ./evalcircuit validate --config examples/orders.json
       - run: ./evalcircuit check-dataset --config examples/orders.json
       - run: ./evalcircuit run --config examples/orders.json --split holdout --variant candidate --out candidate.json
+      - run: ./evalcircuit validate --config examples/agent_rag.json
+      - run: ./evalcircuit run --config examples/agent_rag.json --split holdout --variant agent_safe --audit-log ci-audit.jsonl --out agent_safe.json
+      - run: ./evalcircuit audit-verify --audit-log ci-audit.jsonl
       - run: go test -tags=e2e -race ./e2e/...
   ui-verify:
     runs-on: ubuntu-latest
@@ -33,6 +36,7 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm audit --audit-level=high
+      - run: npm test
       - run: npm run build
   docker-verify:
     runs-on: ubuntu-latest

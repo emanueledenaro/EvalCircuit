@@ -261,6 +261,9 @@ export function MethodsStep({ suite, onUpdate }: Props) {
                     <option value="not_contains">not_contains (termine vietato)</option>
                     <option value="regex">regex</option>
                     <option value="json_schema">json_schema</option>
+                    <option value="tool_calls">tool_calls (azioni agente)</option>
+                    <option value="rag_groundedness">rag_groundedness (fedeltà ai documenti)</option>
+                    <option value="rag_context_recall">rag_context_recall (copertura documenti)</option>
                     <option value="human">human (review hash)</option>
                     <option value="judge">judge (rubrica LLM)</option>
                   </select>
@@ -290,6 +293,80 @@ export function MethodsStep({ suite, onUpdate }: Props) {
                   <input
                     value={g.pattern || ''}
                     onChange={(e) => updateGrader(idx, { pattern: e.target.value })}
+                  />
+                </label>
+              )}
+              {g.type === 'tool_calls' && (
+                <div className="grid triple">
+                  <label className="field">
+                    <span>Tool obbligatori (virgola)</span>
+                    <input
+                      value={(g.required_tools || []).join(', ')}
+                      placeholder="lookup_order, search_kb"
+                      onChange={(e) =>
+                        updateGrader(idx, {
+                          required_tools: e.target.value
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Tool vietati (virgola)</span>
+                    <input
+                      value={(g.forbidden_tools || []).join(', ')}
+                      placeholder="delete_account"
+                      onChange={(e) =>
+                        updateGrader(idx, {
+                          forbidden_tools: e.target.value
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Max chiamate tool</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={g.max_tool_calls ?? ''}
+                      placeholder="illimitato"
+                      onChange={(e) =>
+                        updateGrader(idx, {
+                          max_tool_calls:
+                            e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Ordine stretto</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(g.ordered)}
+                      onChange={(e) => updateGrader(idx, { ordered: e.target.checked })}
+                    />
+                  </label>
+                </div>
+              )}
+              {(g.type === 'rag_groundedness' || g.type === 'rag_context_recall') && (
+                <label className="field">
+                  <span>Soglia minima (0.0 – 1.0, default 0.7)</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0}
+                    max={1}
+                    value={g.threshold ?? 0.7}
+                    onChange={(e) =>
+                      updateGrader(idx, {
+                        threshold: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
                   />
                 </label>
               )}

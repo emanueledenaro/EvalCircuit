@@ -174,7 +174,14 @@ func EstimateMaxTrialCost(v Variant, c Case, s Suite) (float64, bool) {
 			return 0, false
 		}
 		// UTF-8 byte length + protocol overhead is a conservative upper bound on BPE input tokens.
-		inTok := len(v.Prompt) + len(inStr) + 256
+		inBytes := len(v.Prompt) + len(inStr) + 256
+		for _, m := range c.Messages {
+			inBytes += len(m.Role) + len(m.Content) + 16
+		}
+		if len(c.Context) > 0 {
+			inBytes += len(String(c.Context)) + 64
+		}
+		inTok := inBytes
 		outTok := v.MaxTokens
 		maxOutputBytes = v.MaxTokens * 4
 		total += (*v.InputUSD*float64(inTok) + *v.OutputUSD*float64(outTok)) / 1e6
@@ -195,7 +202,7 @@ func EstimateMaxTrialCost(v Variant, c Case, s Suite) (float64, bool) {
 		if s.Judge == nil || s.Judge.Provider == "http" || s.Judge.InputUSD == nil || s.Judge.OutputUSD == nil || s.Judge.MaxTokens <= 0 {
 			return 0, false
 		}
-		inStr, _ := FormatValue(c.Input)
+		inStr := judgeInput(c)
 		expStr, _ := FormatValue(c.Expected)
 		for _, g := range judgeGraders {
 			rubricBytes := len(g.Rubric) + len(strings.Join(g.Criteria, "\n"))

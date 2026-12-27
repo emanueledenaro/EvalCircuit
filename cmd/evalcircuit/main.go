@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"evalcircuit/internal/audit"
 	"evalcircuit/internal/eval"
 	"evalcircuit/internal/mcpserver"
 	"evalcircuit/internal/netsec"
@@ -58,7 +59,7 @@ func main() { os.Exit(execute(os.Args[1:])) }
 
 func execute(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: evalcircuit validate | check-dataset | run | serve | batch | calibrate | history | drift | mcp")
+		fmt.Fprintln(os.Stderr, "usage: evalcircuit validate | check-dataset | run | serve | batch | calibrate | history | drift | audit-verify | mcp")
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -79,6 +80,8 @@ func execute(args []string) int {
 		return cmdHistory(args[1:])
 	case "drift":
 		return cmdDrift(args[1:])
+	case "audit-verify":
+		return cmdAuditVerify(args[1:])
 	case "mcp":
 		return cmdMCP(ctx, args[1:])
 	case "serve":
@@ -204,6 +207,7 @@ func cmdRun(ctx context.Context, args []string) int {
 	allowUnsignedBaseline := fs.Bool("allow-unsigned-baseline", false, "explicitly allow unsigned baseline with --require-real")
 	storeDir := fs.String("store-dir", "", "optional local store directory for run history and dataset versioning")
 	otelOut := fs.String("otel-out", "", "optional path to write redacted OpenTelemetry OTLP/JSON spans and metrics")
+	auditLogPath := fs.String("audit-log", "", "optional path to tamper-evident JSONL audit log")
 
 	var allowHosts stringSliceFlag
 	var allowCIDRs stringSliceFlag
@@ -217,6 +221,15 @@ func cmdRun(ctx context.Context, args []string) int {
 	allowInsecureLoopback := fs.Bool("allow-insecure-http-loopback", false, "explicitly allow plaintext HTTP on loopback")
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+
+	var auditLogger *audit.Logger
+	if *auditLogPath != "" {
+		var err error
+		auditLogger, err = audit.Open(*auditLogPath)
+		if err != nil {
+			return failCLI(err)
+		}
 	}
 
 	if *maxRetries < 0 || *maxRetries > 10 {
@@ -328,6 +341,15 @@ func cmdRun(ctx context.Context, args []string) int {
 
 	report, err := eval.Run(ctx, s, opt)
 	if err != nil {
+		if auditLogger != nil {
+			recordAuditBestEffort(auditLogger, audit.Event{
+				Actor:    cliActor(),
+				Action:   "cli.run",
+				Resource: s.Name,
+				Outcome:  "error",
+				Details:  map[string]any{"split": *split, "variant": *variant, "error_kind": string(eval.ErrorKindOf(err))},
+			})
+		}
 		return failCLI(err)
 	}
 
@@ -366,12 +388,66 @@ func cmdRun(ctx context.Context, args []string) int {
 	for _, v := range report.Stats {
 		fmt.Fprintf(os.Stderr, "%s: %.1f%% (%d/%d) | gate=%v\n", v.Variant, v.Accuracy, v.Correct, v.Total, v.Passed)
 	}
+	exitCode := 0
+	outcome := "pass"
 	if !report.GatePassed {
+		outcome = "blocked"
 		if report.FailureKind != eval.ErrorKindNone && report.FailureKind != eval.ErrorKindQuality {
 			fmt.Fprintf(os.Stderr, "failure_kind=%s\n", report.FailureKind)
-			return 1
+			exitCode = 1
+		} else {
+			exitCode = 2
 		}
-		return 2
+	}
+	if auditLogger != nil {
+		if _, err := auditLogger.Append(audit.Event{
+			Actor:    cliActor(),
+			Action:   "cli.run",
+			Resource: report.Suite,
+			Outcome:  outcome,
+			Details: map[string]any{
+				"split":        report.Split,
+				"variant":      *variant,
+				"require_real": *requireReal,
+				"gate_passed":  report.GatePassed,
+				"failure_kind": string(report.FailureKind),
+				"dataset_hash": report.DatasetHash,
+				"policy_hash":  report.PolicyHash,
+				"exit_code":    exitCode,
+			},
+		}); err != nil {
+			return failCLI(err)
+		}
+	}
+	return exitCode
+}
+
+func cliActor() string {
+	if actor := strings.TrimSpace(os.Getenv("EVALCIRCUIT_ACTOR")); actor != "" {
+		return actor
+	}
+	return "cli"
+}
+
+func cmdAuditVerify(args []string) int {
+	fs := flag.NewFlagSet("audit-verify", flag.ContinueOnError)
+	auditLogPath := fs.String("audit-log", "", "path to tamper-evident JSONL audit log")
+	out := fs.String("out", "-", "output path")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if *auditLogPath == "" {
+		return failCLI(fmt.Errorf("--audit-log is required"))
+	}
+	res, err := audit.VerifyFile(*auditLogPath)
+	if writeErr := writeJSONFile(*out, res); writeErr != nil {
+		return failCLI(writeErr)
+	}
+	if err != nil || !res.Valid {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		return 1
 	}
 	return 0
 }
@@ -381,6 +457,8 @@ func cmdServe(ctx context.Context, args []string) int {
 	listen := fs.String("listen", "127.0.0.1:8080", "address to bind (host:port)")
 	dir := fs.String("ui", "ui/dist", "built dashboard directory")
 	authTokenEnv := fs.String("auth-token-env", "", "env var containing Bearer token required for API requests")
+	rbacConfig := fs.String("rbac-config", "", "optional JSON path declaring RBAC principals (id, role, token_env)")
+	auditLogPath := fs.String("audit-log", "", "optional path to tamper-evident JSONL audit log")
 	allowUnauth := fs.Bool("allow-unauthenticated-bind", false, "allow binding a non-loopback address without auth token")
 	var allowedHosts stringSliceFlag
 	var allowedOrigins stringSliceFlag
@@ -390,7 +468,16 @@ func cmdServe(ctx context.Context, args []string) int {
 		return 1
 	}
 
-	cfg, err := buildServeConfig(*listen, *dir, *authTokenEnv, *allowUnauth, allowedHosts, allowedOrigins)
+	cfg, err := buildServeConfigWithOptions(serveOptions{
+		Listen:         *listen,
+		UIDir:          *dir,
+		AuthTokenEnv:   *authTokenEnv,
+		RBACConfigPath: *rbacConfig,
+		AuditLogPath:   *auditLogPath,
+		AllowUnauth:    *allowUnauth,
+		AllowedHosts:   allowedHosts,
+		AllowedOrigins: allowedOrigins,
+	})
 	if err != nil {
 		return failCLI(err)
 	}

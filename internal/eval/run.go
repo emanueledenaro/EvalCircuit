@@ -32,12 +32,14 @@ type Trial struct {
 	Error         string    `json:"error,omitempty"`
 	ErrorKind     ErrorKind `json:"error_kind,omitempty"`
 	Grades        []Verdict `json:"grades"`
-	OutputHash    string    `json:"output_hash,omitempty"`
-	Output        any       `json:"output,omitempty"`
-	Cost          *float64  `json:"cost_usd,omitempty"`
-	LatencyMS     float64   `json:"latency_ms"`
-	ModelResolved string    `json:"model_resolved,omitempty"`
-	StopReason    string    `json:"stop_reason,omitempty"`
+	OutputHash    string     `json:"output_hash,omitempty"`
+	Output        any        `json:"output,omitempty"`
+	ToolCallCount int        `json:"tool_call_count,omitempty"`
+	ToolCalls     []ToolCall `json:"tool_calls,omitempty"`
+	Cost          *float64   `json:"cost_usd,omitempty"`
+	LatencyMS     float64    `json:"latency_ms"`
+	ModelResolved string     `json:"model_resolved,omitempty"`
+	StopReason    string     `json:"stop_reason,omitempty"`
 }
 type Stats struct {
 	Variant          string              `json:"variant"`
@@ -104,7 +106,7 @@ type job struct {
 }
 
 func isForbiddenLiveGrader(g Grader) bool {
-	return g.Type == "exact" || g.Type == "field" || (g.Type == "contains" && g.Value == nil)
+	return g.Type == "exact" || g.Type == "field" || g.Type == "rag_context_recall" || (g.Type == "contains" && g.Value == nil)
 }
 
 func Run(ctx context.Context, s Suite, o Options) (Report, error) {
@@ -469,7 +471,7 @@ func buildProvenance(variants []Variant, trials []Trial, isBatch bool) *Provenan
 		}
 	}
 	p := &Provenance{
-		EvalCircuitVersion: "0.2.0",
+		EvalCircuitVersion: "0.3.0",
 		VCSRevision:        rev,
 		GoVersion:          runtime.Version(),
 		ExecutionMode:      mode,
@@ -548,8 +550,12 @@ func trial(ctx context.Context, r Runner, s Suite, o Options, j job) (Trial, *fl
 		return t, nil, false
 	}
 	t.OutputHash = outHash
+	t.ToolCallCount = len(a.ToolCalls)
 	if o.IncludeData {
 		t.Output = a.Output
+		if len(a.ToolCalls) > 0 {
+			t.ToolCalls = a.ToolCalls
+		}
 	}
 	t.Cost = Cost(j.v, a)
 	var spent float64
