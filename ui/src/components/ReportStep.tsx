@@ -1,194 +1,376 @@
-import { Report, Suite, buildHandoffCommand } from '../types';
+import { number, t } from '../i18n';
+import { buildHandoffCommand, needsTerminal, Report, Suite } from '../types';
+import {
+  criticalCases,
+  describeVerdict,
+  FailedCase,
+  failedCases,
+  isWeak,
+  percent,
+  plural,
+  sampleSize,
+  splitLabel,
+  whyBlocked,
+} from '../results';
+import { Empty, FileButton, Icon, Owl } from '../ui';
+import { Command } from './Command';
 
 type Props = {
   suite: Suite;
+  /** The suite that produced the report. Null when the report was imported. */
+  source: Suite | null;
   report: Report | null;
-  onDownloadReport: () => void;
-  onExportSuite: () => void;
+  approved: boolean;
+  busy: boolean;
+  onRun: () => void;
+  onApprove: () => void;
+  onUndoApprove: () => void;
+  onOpen: (file: File) => void;
+  onDownload: () => void;
 };
 
-export function ReportStep({ suite, report, onDownloadReport, onExportSuite }: Props) {
-  const failures = report ? report.trials.filter((t) => !t.passed) : [];
-  const handoffCmd = buildHandoffCommand(suite);
+function Mistake({ item }: { item: FailedCase }) {
+  return (
+    <article className="panel mistake">
+      <div className="row">
+        <h3>{item.question}</h3>
+        <p className={item.critical ? 'critical' : 'muted'}>
+          {item.critical ? t('Critico, ', 'Critical, ') : ''}
+          {item.runs === 1
+            ? t('sbagliato', 'wrong')
+            : t(`sbagliato ${item.failed} volte su ${item.runs}`, `wrong ${item.failed} times out of ${item.runs}`)}
+        </p>
+      </div>
+      {item.findings.map((f, i) => (
+        <div className="finding" key={i}>
+          <p className="label">{f.label}</p>
+          {f.reason && <p>{f.reason}</p>}
+          {(f.expected !== undefined || f.received !== undefined) && (
+            <dl className="pair">
+              {f.expected !== undefined && (
+                <div className="good">
+                  <dt>{t('Atteso', 'Expected')}</dt>
+                  <dd>{f.expected}</dd>
+                </div>
+              )}
+              {f.received !== undefined && (
+                <div className="bad">
+                  <dt>{t('Ricevuto', 'Received')}</dt>
+                  <dd>{f.received}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+        </div>
+      ))}
+    </article>
+  );
+}
+
+function Approval({ approved, onApprove, onUndo }: { approved: boolean; onApprove: () => void; onUndo: () => void }) {
+  return (
+    <section className={approved ? 'panel approval done' : 'panel approval'} role="status">
+      <div>
+        <h2>
+          {approved
+            ? t('Report approvato', 'Report approved')
+            : t('Ti convince questo risultato?', 'Are you happy with this result?')}
+        </h2>
+        <p className="muted">
+          {approved
+            ? t(
+                'È il riferimento per i prossimi test. Scarica il JSON per conservarlo.',
+                'Next tests will be compared with it. Download the JSON to keep it.',
+              )
+            : t(
+                'Approvalo e diventa il tuo riferimento: ogni nuovo test ti dirà cosa è migliorato e cosa è peggiorato.',
+                'Approve it as your reference: every new test will tell you what got better and what got worse.',
+              )}
+        </p>
+      </div>
+      {approved ? (
+        <div className="actions">
+          <button onClick={onUndo}>{t('Annulla', 'Undo')}</button>
+          <a className="button primary" href="#confronto">
+            {t('Vai al confronto', 'Go to compare')}
+          </a>
+        </div>
+      ) : (
+        <button className="primary" onClick={onApprove}>
+          {t('Approva report', 'Approve report')}
+        </button>
+      )}
+    </section>
+  );
+}
+
+export function ReportStep(props: Props) {
+  const { suite, source, report, approved, busy, onRun, onApprove, onUndoApprove, onOpen, onDownload } = props;
+  const inTerminal = needsTerminal(suite);
+  if (!report) {
+    return (
+      <>
+        <div className="top">
+          <div>
+            <h1>Report</h1>
+            <p className="lead">
+              {t(
+                'Qui vedi subito se una variante passa e dove sbaglia.',
+                'See at once whether a variant passes and where it fails.',
+              )}
+            </p>
+          </div>
+        </div>
+        <Empty
+          title={t("Non c'è ancora un risultato", 'There is no result yet')}
+          actions={
+            <>
+              {inTerminal ? (
+                <a className="button primary" href="#panoramica">
+                  {t('Vedi il comando', 'See the command')}
+                </a>
+              ) : (
+                <button className="primary" disabled={busy} onClick={onRun}>
+                  {t('Esegui test', 'Run test')}
+                </button>
+              )}
+              <FileButton label={t('Apri report', 'Open report')} onFile={onOpen} />
+            </>
+          }
+        >
+          {inTerminal
+            ? t(
+                'Questo test parte dal terminale. Lancia il comando, poi apri qui il file report.json.',
+                'This test starts from the terminal. Run the command, then open the report.json file here.',
+              )
+            : t(
+                'Esegui il test, oppure apri un report creato dal terminale.',
+                'Run the test, or open a report created from the terminal.',
+              )}
+        </Empty>
+      </>
+    );
+  }
+
+  const verdict = describeVerdict(report);
+  const compared = Boolean(report.diff?.length) && !approved;
+  const worse = (report.diff || []).reduce((n, d) => n + (d.regressions?.length || 0), 0);
+  const better = (report.diff || []).reduce((n, d) => n + (d.improvements?.length || 0), 0);
+  const replay = report.provenance?.execution_mode === 'replay';
 
   return (
     <>
-      {report ? (
-        <>
-          <div className="card">
-            <div className="row">
-              <div>
-                <h2>Esito della verifica · {report.split}</h2>
-                <p className="muted">
-                  Soglia {report.floor}% · Consigliata:{' '}
-                  <strong>{report.recommended || 'nessuna variante idonea con costo noto'}</strong>
-                  {report.failure_kind && report.failure_kind !== 'quality'
-                    ? ` · Tipo errore: ${report.failure_kind}`
-                    : ''}
-                </p>
-              </div>
-              <span className={report.gate_passed ? 'badge pass' : 'badge fail'}>
-                {report.gate_passed ? 'SUPERATO' : 'BLOCCATO'}
-              </span>
-            </div>
-
-            <div className="tablewrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Variante</th>
-                    <th>Accuratezza (IC 95%)</th>
-                    <th>Critici falliti</th>
-                    <th>P95</th>
-                    <th>Costo / corretto</th>
-                    <th>Gate</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.stats.map((st) => (
-                    <tr key={st.variant}>
-                      <td>
-                        <strong>{st.variant}</strong>
-                        <br />
-                        <small className="muted">{st.provider}</small>
-                      </td>
-                      <td>
-                        <strong>{st.accuracy.toFixed(1)}%</strong> ({st.correct}/{st.total})
-                        {st.ci95 && (
-                          <div className="muted small">
-                            IC 95%: {st.ci95.low.toFixed(1)}% – {st.ci95.high.toFixed(1)}%
-                            {st.replay_inflation && st.effective_samples != null
-                              ? ` (eff. n=${st.effective_samples})`
-                              : ''}
-                          </div>
-                        )}
-                        <div className="bar">
-                          <i style={{ width: `${st.accuracy}%` }} />
-                        </div>
-                      </td>
-                      <td>{st.critical_failures}</td>
-                      <td>{st.p95_ms.toFixed(0)} ms</td>
-                      <td>
-                        {st.cost_per_correct_usd == null
-                          ? 'N/D'
-                          : `$${st.cost_per_correct_usd.toFixed(6)}`}
-                      </td>
-                      <td className={st.passed ? 'text-pass' : 'text-fail'}>
-                        {st.passed ? 'PASS' : st.reasons.join('; ')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {report.provenance && (
-              <p className="muted small">
-                Provenance: EvalCircuit {report.provenance.evalcircuit_version} ·{' '}
-                {report.provenance.execution_mode} · {report.provenance.go_version}
-                {report.policy_hash ? ` · policy ${report.policy_hash.slice(0, 12)}` : ''}
-                {report.signature ? ' · HMAC firmato' : ' · non firmato'}
-              </p>
-            )}
-            {report.budget_limit_usd != null && (
-              <p className="muted small">
-                Budget cap: ${report.budget_limit_usd.toFixed(4)} (
-                {report.budget_guaranteed ? 'prenotazione garantita' : 'best-effort'}
-                {report.budget_guarantee_note ? `: ${report.budget_guarantee_note}` : ''})
-              </p>
-            )}
-
-            <div className="actions">
-              <button onClick={onDownloadReport}>Scarica report JSON</button>
-            </div>
-          </div>
-
-          {report.diff && report.diff.length > 0 && (
-            <div className="card">
-              <h3>Confronto per singolo caso vs baseline</h3>
-              {report.diff.map((d) => (
-                <div key={d.variant} className="item-card">
-                  <strong>{d.variant}</strong> · {d.paired_cases} casi abbinati ·{' '}
-                  {d.regressions?.length || 0} regressioni · {d.improvements?.length || 0}{' '}
-                  miglioramenti
-                  {d.mcnemar_p_value != null
-                    ? ` · McNemar p=${d.mcnemar_p_value.toFixed(4)}`
-                    : ''}
-                  {d.regressions && d.regressions.length > 0 && (
-                    <ul>
-                      {d.regressions.map((r) => (
-                        <li key={r.case} className="text-fail">
-                          Regressione su <code>{r.case}</code>
-                          {r.critical ? ' (CRITICO)' : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {d.improvements && d.improvements.length > 0 && (
-                    <ul>
-                      {d.improvements.map((imp) => (
-                        <li key={imp.case} className="text-pass">
-                          Miglioramento su <code>{imp.case}</code>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="card">
-            <h3>Analisi errori ({failures.length})</h3>
-            {failures.length === 0 ? (
-              <p className="muted">Nessun fallimento nel campione eseguito.</p>
-            ) : (
-              failures.map((t, idx) => (
-                <div key={idx} className="failure">
-                  <strong>
-                    {t.variant} · {t.case} · run {t.repeat}
-                    {t.critical ? ' [CRITICO]' : ''}
-                  </strong>
-                  <p>
-                    {t.error
-                      ? `${t.error_kind || 'error'}: ${t.error}`
-                      : t.grades
-                          .filter((g) => g.verdict !== 'correct')
-                          .map((g) => `${g.grader}: ${g.verdict}${g.reason ? ` (${g.reason})` : ''}`)
-                          .join(', ')}
-                  </p>
-                  {t.output_hash && (
-                    <small className="muted">
-                      output_hash: <code>{t.output_hash.slice(0, 16)}…</code>
-                    </small>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        </>
-      ) : (
-        <div className="card">
-          <h2>06 Report e decisione</h2>
-          <p className="muted">
-            Esegui un replay nel passaggio 5 oppure importa un report JSON generato dalla CLI.
-          </p>
-        </div>
-      )}
-
-      <div className="card">
-        <h3>Integrazione CI/CD (comando reale per questa suite)</h3>
-        <pre>{handoffCmd}</pre>
-        <p className="muted small">
-          Le chiavi API e le chiavi di firma restano sempre nelle variabili d&apos;ambiente protette
-          della CI. Gli agenti MCP non possono auto-approvare né avviare spese.
+      <div className="top">
+        <p className="lead">
+          {t('Report di', 'Report for')} <strong>{report.suite}</strong>, {splitLabel(report.split)}
         </p>
         <div className="actions">
-          <button className="primary" onClick={onExportSuite}>
-            Esporta suite.json per revisione
+          <FileButton label={t('Apri altro report', 'Open another report')} onFile={onOpen} />
+          <button onClick={onDownload}>
+            <Icon name="down" />
+            {t('Scarica JSON', 'Download JSON')}
           </button>
+          <button onClick={() => window.print()}>{t('Stampa o salva PDF', 'Print or save PDF')}</button>
+          {!verdict.ready && source && !inTerminal && (
+            <button className="primary" disabled={busy} onClick={onRun}>
+              {t('Ripeti il test', 'Run again')}
+            </button>
+          )}
         </div>
       </div>
+
+      <section className={verdict.ready ? 'verdict' : 'verdict blocked'}>
+        <Owl />
+        <div>
+          <h1>{verdict.title}</h1>
+          <p>
+            {verdict.detail} {verdict.weak && <a href="#casi">{t('Aggiungi casi', 'Add cases')}</a>}
+          </p>
+        </div>
+      </section>
+
+      {verdict.ready && <Approval approved={approved} onApprove={onApprove} onUndo={onUndoApprove} />}
+
+      {compared && (
+        <section className="panel row">
+          <p>
+            {t(
+              `${plural(worse, 'caso peggiorato', 'casi peggiorati')} e ${plural(better, 'migliorato', 'migliorati')} rispetto al report approvato.`,
+              `${plural(worse, 'case', 'cases')} got worse and ${better} got better than the approved report.`,
+            )}
+          </p>
+          <a className="button" href="#confronto">
+            {t('Vedi il confronto', 'See the comparison')}
+          </a>
+        </section>
+      )}
+
+      <section>
+        <div className="head">
+          <h2>
+            {report.stats.length === 1
+              ? t('Il risultato', 'The result')
+              : t('Le varianti a confronto', 'Variants side by side')}
+          </h2>
+        </div>
+        <div className="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{t('Variante', 'Variant')}</th>
+                <th scope="col">{t('Risposte corrette', 'Right answers')}</th>
+                <th scope="col">{t('Casi critici sbagliati', 'Critical cases wrong')}</th>
+                <th scope="col">{t('Tempo', 'Time')}</th>
+                <th scope="col">{t('Costo', 'Cost')}</th>
+                <th scope="col">{t('Esito', 'Outcome')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.stats.map((s) => {
+                const critical = criticalCases(report, s.variant);
+                return (
+                  <tr key={s.variant}>
+                    <th scope="row" data-label={t('Variante', 'Variant')}>
+                      {s.variant}
+                    </th>
+                    <td data-label={t('Risposte corrette', 'Right answers')}>
+                      <div className="score">
+                        <span className="bar" aria-hidden="true">
+                          <i style={{ width: `${s.accuracy}%` }} />
+                          <b style={{ left: `${report.floor}%` }} />
+                        </span>
+                        <strong>{percent(s.accuracy)}</strong>
+                      </div>
+                    </td>
+                    <td data-label={t('Casi critici sbagliati', 'Critical cases wrong')}>
+                      {critical.total === 0
+                        ? t('Nessun caso critico', 'No critical cases')
+                        : t(`${critical.failed} su ${critical.total}`, `${critical.failed} of ${critical.total}`)}
+                    </td>
+                    <td className="nowrap" data-label={t('Tempo', 'Time')}>
+                      {s.p95_ms > 0 ? `${number(Math.round(s.p95_ms))} ms` : t('Non misurato', 'Not measured')}
+                    </td>
+                    <td className="nowrap" data-label={t('Costo', 'Cost')}>
+                      {s.cost_per_correct_usd == null
+                        ? t('Non misurato', 'Not measured')
+                        : t(
+                            `${number(s.cost_per_correct_usd, { maximumSignificantDigits: 3 })} $`,
+                            `$${number(s.cost_per_correct_usd, { maximumSignificantDigits: 3 })}`,
+                          )}
+                    </td>
+                    <td data-label={t('Esito', 'Outcome')}>
+                      <strong className={s.passed ? 'pass' : 'fail'}>
+                        {s.passed ? t('Passa', 'Passes') : t('Bloccata', 'Blocked')}
+                      </strong>
+                      {isWeak(s, report.floor) && (
+                        <small>
+                          {t(
+                            `con ${plural(sampleSize(s), 'sola prova', 'sole prove')}`,
+                            `on only ${plural(sampleSize(s), 'trial', 'trials')}`,
+                          )}
+                        </small>
+                      )}
+                      {!s.passed && <small>{whyBlocked(report, s).join(' ')}</small>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="notes">
+          <p>
+            {t(
+              `La tacca gialla segna il minimo richiesto, ${percent(report.floor)}. Il tempo è quello entro cui arriva il 95% delle risposte. Il costo è per risposta corretta.`,
+              `The yellow mark is the required minimum, ${percent(report.floor)}. Time is how long 95% of answers take at most. Cost is per right answer.`,
+            )}
+          </p>
+          {replay && (
+            <p>
+              {t(
+                'Il test usa risposte registrate, non chiamate dal vivo ai modelli.',
+                'This test uses recorded answers, not live model calls.',
+              )}
+            </p>
+          )}
+        </div>
+      </section>
+
+      {report.stats.map((s) => {
+        const items = failedCases(report, s.variant, source);
+        if (items.length === 0) return null;
+        return (
+          <section key={s.variant}>
+            <div className="head">
+              <h2>{t(`Dove sbaglia ${s.variant}`, `Where ${s.variant} fails`)}</h2>
+              <p className="muted">{t(plural(items.length, 'caso', 'casi'), plural(items.length, 'case', 'cases'))}</p>
+            </div>
+            {items.map((item) => (
+              <Mistake key={item.id} item={item} />
+            ))}
+          </section>
+        );
+      })}
+      {report.trials.every((t) => t.passed) && (
+        <p className="muted">{t('Nessuna risposta sbagliata in questo test.', 'No wrong answers in this test.')}</p>
+      )}
+
+      <details className="panel more">
+        <summary>{t('Dettagli tecnici', 'Technical details')}</summary>
+        <dl className="facts">
+          {report.provenance && (
+            <div>
+              <dt>{t('Versione', 'Version')}</dt>
+              <dd>
+                EvalCircuit {report.provenance.evalcircuit_version}, {report.provenance.go_version}
+              </dd>
+            </div>
+          )}
+          <div>
+            <dt>{t('Firma del report', 'Report signature')}</dt>
+            <dd>{report.signature ? t('Presente', 'Present') : t('Assente', 'Missing')}</dd>
+          </div>
+          {report.policy_hash && (
+            <div>
+              <dt>{t('Impronta dei requisiti', 'Requirements fingerprint')}</dt>
+              <dd>
+                <code>{report.policy_hash.slice(0, 16)}</code>
+              </dd>
+            </div>
+          )}
+          {report.budget_limit_usd != null && (
+            <div>
+              <dt>{t('Limite di spesa', 'Spending limit')}</dt>
+              <dd>
+                {report.budget_limit_usd} $,{' '}
+                {report.budget_guaranteed ? t('garantito', 'guaranteed') : t('non garantito', 'not guaranteed')}
+                {report.budget_guarantee_note ? ` (${report.budget_guarantee_note})` : ''}
+              </dd>
+            </div>
+          )}
+          {(report.diff || [])
+            .filter((d) => d.mcnemar_p_value != null)
+            .map((d) => (
+              <div key={d.variant}>
+                <dt>
+                  {t('Test di McNemar', 'McNemar test')}, {d.variant}
+                </dt>
+                <dd>p = {d.mcnemar_p_value!.toFixed(4)}</dd>
+              </div>
+            ))}
+        </dl>
+      </details>
+
+      <details className="panel more noprint">
+        <summary>{t('Blocca i rilasci in automatico', 'Block releases automatically')}</summary>
+        <p className="muted">
+          {t(
+            "Usa questo comando nella tua CI per confrontare ogni modifica con il report approvato. Sostituisci le parti tra parentesi angolari. Le chiavi restano nelle variabili d'ambiente.",
+            'Use this command in your CI to compare every change with the approved report. Replace the parts in angle brackets. Keys stay in environment variables.',
+          )}
+        </p>
+        <Command text={buildHandoffCommand(suite)} />
+      </details>
     </>
   );
 }

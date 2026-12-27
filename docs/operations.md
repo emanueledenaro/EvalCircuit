@@ -88,16 +88,7 @@ docker run --rm -p 127.0.0.1:8080:8080 evalcircuit:local \
 
 ## MCP
 
-```json
-{
-  "mcpServers": {
-    "evalcircuit": {
-      "command": "/absolute/path/to/evalcircuit",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+See the [MCP guide](mcp.md) for setup and the list of tools.
 
 MCP tools cannot access the network, read host credentials, spend money, write files, or self-approve releases.
 

@@ -1,51 +1,339 @@
-import {useState} from 'react';
-import type {Suite} from './types';
+import { ReactNode, useState } from 'react';
+import { number, t } from './i18n';
+import { buildRunCommand, EvalCase, needsTerminal, Report, Suite } from './types';
+import { casesIn, caseQuestion, describeVerdict, plural, splitLabel } from './results';
+import { FileButton, Icon, Owl } from './ui';
+import { Command } from './components/Command';
 
-const paths = [
-'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
-'M3 7h6m4 0h8M3 17h11m4 0h3M9 4v6M17 14v6',
-'M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0',
-'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
-'M3 6h13l-3-3m3 3-3 3M21 18H8l3 3m-3-3 3-3M4 11v9M20 4v9',
-'M4 3v18h17M9 16v-5M14 16V5M19 16V8',
-'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
-'M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5',
-'M6 4v16l14-8z',
-'M4 16 16 4l4 4L8 20H4zM13 7l4 4',
-'M5 12h14m-6-6 6 6-6 6',
-'M5 9l7 7 7-7',
-'M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M12 8v5m0 3v.1'
-];
-export function Icon({i}:{i:number}){
- return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill={i===8?'currentColor':'none'} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={paths[i]}/></svg>
+type Props = {
+  suite: Suite;
+  split: string;
+  report: Report | null;
+  isExample: boolean;
+  runControls: ReactNode;
+  onOpen: (file: File) => void;
+  onUpdate: (patch: Partial<Suite>) => void;
+  onSave: () => void;
+  onReport: (file: File) => void;
+};
+
+/** Enough to recognise the test. The full list is one click away. */
+const SHORT_LIST = 8;
+const MCP_GUIDE = 'https://github.com/emanueledenaro/EvalCircuit/blob/main/docs/mcp.md';
+
+function requirements(suite: Suite, split: string): [string, string][] {
+  const critical = casesIn(suite, split).filter((c) => c.critical).length;
+  const list: [string, string][] = [
+    [
+      t(`Almeno ${suite.accuracy_floor}%`, `At least ${suite.accuracy_floor}%`),
+      t('di risposte corrette', 'right answers'),
+    ],
+  ];
+  if (critical > 0) {
+    list.push([
+      t('Nessun errore', 'No mistakes'),
+      critical === 1
+        ? t('sul caso critico', 'on the critical case')
+        : t(`sui ${critical} casi critici`, `on the ${critical} critical cases`),
+    ]);
+  }
+  if (suite.max_p95_ms) {
+    list.push([
+      t(`Entro ${number(suite.max_p95_ms)} ms`, `Within ${number(suite.max_p95_ms)} ms`),
+      t('per il 95% delle risposte', 'for 95% of answers'),
+    ]);
+  }
+  if (suite.max_cost_per_correct_usd != null) {
+    const cost = number(suite.max_cost_per_correct_usd, { maximumSignificantDigits: 6 });
+    list.push([t(`Al massimo ${cost} $`, `At most $${cost}`), t('per risposta corretta', 'per right answer')]);
+  }
+  list.push([
+    suite.max_regression_pp > 0
+      ? t(`Calo fino a ${suite.max_regression_pp} punti`, `Drop up to ${suite.max_regression_pp} points`)
+      : t('Nessun calo', 'No drop'),
+    t('rispetto al report approvato', 'from the approved report'),
+  ]);
+  return list;
 }
-export function Overview({suite,go,update}:{suite:Suite;go:(n:number)=>void;update:(x:Partial<Suite>)=>void}){
- const [edit,setEdit]=useState(false);
- const [filter,setFilter]=useState('all');
- const rows=suite.cases.filter(c=>filter==='all'||(filter==='critical'?c.critical:c.split===filter));
- const metrics=[
- ['Casi di test',suite.cases.length,2],
- ['Varianti',suite.variants.length,3],
- ['Controlli',suite.graders.length,3],
- ['Soglia di accuratezza',suite.accuracy_floor+'%',1]
- ] as const;
- return <>
- <div className="headline">
- <div><h1>{suite.name||'Nuova valutazione'} <button className="edit" aria-label="Modifica nome e obiettivo" onClick={()=>setEdit(!edit)}><Icon i={9}/></button></h1>
- <p>{suite.objective}</p></div></div>
- {edit&&<form className="card" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);update({name:String(f.get('name')),objective:String(f.get('objective'))});setEdit(false)}}>
- <div className="grid"><label className="field">Nome<input required name="name" defaultValue={suite.name}/></label>
- <label className="field">Obiettivo<input name="objective" defaultValue={suite.objective}/></label></div>
- <div className="actions"><button className="primary">Salva</button><button type="button" onClick={()=>setEdit(false)}>Annulla</button></div></form>}
- <div className="numbers">{metrics.map(([label,value,target],i)=><button key={label} onClick={()=>go(target)}><span><Icon i={[2,3,1,5][i]}/>{label}</span><b>{value}</b></button>)}</div>
- <section className="card preview">
- <div className="row"><h2>Casi di test</h2><button className="link" onClick={()=>go(2)}>Modifica dataset <Icon i={10}/></button></div>
- <div className="tabs">{[['all','Tutti'],['dev','Sviluppo'],['holdout','Verifica'],['critical','Critici']].map(([key,title])=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
- <div className="casehead line"><span>ID</span><span>Richiesta</span><span>Gruppo</span><span>Priorità</span></div>
- {rows.map((c,i)=><details key={c.id+i}><summary className="line"><code>{c.id}</code><span>{String(c.messages?.at(-1)?.content??(typeof c.input==='string'?c.input:JSON.stringify(c.input))??'—')}</span><span>{({dev:'Sviluppo',holdout:'Verifica',live:'Live'} as Record<string,string>)[c.split]||c.split}</span><span className={c.critical?'critical':''}>{c.critical?'Critica':'Normale'}</span><Icon i={11}/></summary>
- <div className="answers"><div>Risposta attesa<pre>{JSON.stringify(c.expected??c.expected_tools??null,null,2)}</pre></div>
- {Object.entries(c.replay||{}).map(([id,r])=><div key={id}>{id}<pre>{JSON.stringify(r.output??r.tool_calls??null,null,2)}</pre></div>)}</div></details>)}
- {!rows.length&&<p className="muted">Nessun caso in questo gruppo.</p>}
- </section>
- </>
+
+function CaseTable({ cases, excluded }: { cases: EvalCase[]; excluded?: boolean }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? cases : cases.slice(0, SHORT_LIST);
+  return (
+    <div className={excluded ? 'rows excluded' : 'rows'}>
+      {shown.map((c, i) => (
+        <div className="caserow" key={`${c.id}-${i}`}>
+          <span className="id">{c.id}</span>
+          <span className="question">{caseQuestion(c)}</span>
+          <span className="split">{splitLabel(c.split)}</span>
+          <span className={c.critical ? 'critical-tag' : 'split'}>
+            {c.critical ? t('Critico', 'Critical') : t('Normale', 'Normal')}
+          </span>
+        </div>
+      ))}
+      {cases.length > SHORT_LIST && (
+        <button className="more-rows" onClick={() => setAll(!all)}>
+          {all
+            ? t('Mostra meno', 'Show fewer')
+            : t(`Mostra tutti i ${cases.length} casi`, `Show all ${cases.length} cases`)}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function TerminalSteps({ suite, split, onSave, onReport }: Pick<Props, 'suite' | 'split' | 'onSave' | 'onReport'>) {
+  const live = suite.variants.filter((v) => v.provider !== 'replay').map((v) => v.id);
+  const priced = [
+    ...suite.variants.filter((v) => v.provider !== 'replay'),
+    ...(suite.judge ? [suite.judge] : []),
+  ].every((v) => v.input_usd_per_million != null && v.output_usd_per_million != null);
+  const command = buildRunCommand(suite, split);
+  return (
+    <section className="panel steps">
+      <div className="intro">
+        <h2>{t('Questo test parte dal terminale', 'This test starts from the terminal')}</h2>
+        <p className="muted">
+          {live.length > 0
+            ? t(`Risposte dal vivo: ${live.join(', ')}.`, `Live answers: ${live.join(', ')}.`)
+            : t('Usa un giudice AI.', 'It uses an AI judge.')}{' '}
+          {t(
+            'Il pannello non spende soldi e non legge le tue chiavi.',
+            'This panel never spends money or reads your keys.',
+          )}
+        </p>
+      </div>
+      <ol>
+        <li>
+          <div>
+            <strong>{t('Salva il file', 'Save the file')}</strong>
+            <p className="muted">
+              {t(
+                'Si chiama suite.json. Apri il terminale nella stessa cartella.',
+                'It is called suite.json. Open the terminal in the same folder.',
+              )}
+            </p>
+          </div>
+          <button onClick={onSave}>
+            <Icon name="down" />
+            {t('Salva file', 'Save file')}
+          </button>
+        </li>
+        <li>
+          <div>
+            <strong>{t('Lancia il comando', 'Run the command')}</strong>
+            <p className="muted">
+              {command.includes('--bind-key') &&
+                t(
+                  'Le chiavi vanno nelle variabili indicate dopo il segno uguale. ',
+                  'Keys go in the variables named after the equals sign. ',
+                )}
+              {command.includes('<ENV_VAR>') &&
+                t('Sostituisci le parti tra parentesi angolari. ', 'Replace the parts in angle brackets. ')}
+              {priced
+                ? t(
+                    'Il limite di spesa è 1 dollaro: puoi cambiarlo.',
+                    'The spending limit is 1 dollar: you can change it.',
+                  )
+                : t(
+                    'Il limite di spesa di 1 dollaro non è garantito finché non scrivi i prezzi del modello in Varianti e controlli.',
+                    'The 1 dollar spending limit is not guaranteed until you enter the model prices in Variants and checks.',
+                  )}
+            </p>
+          </div>
+          <Command text={command} primary />
+        </li>
+        <li>
+          <div>
+            <strong>{t('Apri il risultato', 'Open the result')}</strong>
+            <p className="muted">
+              {t(
+                "Il comando crea report.json: aprilo qui per leggere l'esito.",
+                'The command creates report.json: open it here to read the outcome.',
+              )}
+            </p>
+          </div>
+          <FileButton label={t('Apri report', 'Open report')} onFile={onReport} />
+        </li>
+      </ol>
+    </section>
+  );
+}
+
+export function Overview(props: Props) {
+  const { suite, split, report, isExample, runControls, onOpen, onUpdate } = props;
+  const [editing, setEditing] = useState(false);
+  const included = casesIn(suite, split);
+  const excluded = suite.cases.filter((c) => !included.includes(c));
+  const verdict = report && describeVerdict(report);
+  const blocked = report ? report.stats.filter((s) => !s.passed).map((s) => s.variant) : [];
+  const tested = report ? new Set(report.trials.map((x) => x.case)).size : 0;
+
+  return (
+    <>
+      {editing ? (
+        <form
+          className="panel"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = new FormData(e.currentTarget);
+            onUpdate({ name: String(form.get('name')).trim(), objective: String(form.get('objective')).trim() });
+            setEditing(false);
+          }}
+        >
+          <div className="grid">
+            <label className="field">
+              {t('Nome del test', 'Test name')}
+              <input name="name" defaultValue={suite.name} required autoFocus />
+            </label>
+            <label className="field">
+              {t('Obiettivo', 'Goal')}
+              <input name="objective" defaultValue={suite.objective} required />
+            </label>
+          </div>
+          <div className="actions">
+            <button className="primary">{t('Conferma', 'Confirm')}</button>
+            <button type="button" onClick={() => setEditing(false)}>
+              {t('Annulla', 'Cancel')}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="top">
+          <div>
+            <h1>
+              {suite.name}
+              <button
+                className="plain"
+                aria-label={t('Modifica nome e obiettivo', 'Edit name and goal')}
+                title={t('Modifica', 'Edit')}
+                onClick={() => setEditing(true)}
+              >
+                <Icon name="pencil" />
+              </button>
+            </h1>
+            <p className="lead">{suite.objective}</p>
+          </div>
+          {runControls}
+        </div>
+      )}
+
+      {isExample && !report && !needsTerminal(suite) && (
+        <div className="tip">
+          <p>
+            <strong>{t('Questo è un esempio.', 'This is an example.')}</strong>{' '}
+            {t(
+              'Premi Esegui test per vedere come funziona, oppure apri il tuo file.',
+              'Press Run test to see how it works, or open your own file.',
+            )}
+          </p>
+          <FileButton label={t('Apri file', 'Open file')} onFile={onOpen} />
+        </div>
+      )}
+
+      {needsTerminal(suite) && <TerminalSteps {...props} />}
+
+      {verdict && (
+        <section className={verdict.ready ? 'verdict small' : 'verdict small blocked'}>
+          <Owl />
+          <div>
+            <h2>{verdict.title}</h2>
+            <p>
+              {t(
+                `Ultimo test: ${plural(tested, 'caso', 'casi')}, ${splitLabel(report!.split)}.`,
+                `Last test: ${plural(tested, 'case', 'cases')}, ${splitLabel(report!.split)}.`,
+              )}
+              {verdict.ready &&
+                blocked.length > 0 &&
+                ` ${t(`${blocked.length === 1 ? 'Bloccata' : 'Bloccate'}: ${blocked.join(', ')}.`, `Blocked: ${blocked.join(', ')}.`)}`}
+            </p>
+          </div>
+          <a className="button" href="#report">
+            {t('Apri il report', 'Open the report')}
+          </a>
+        </section>
+      )}
+
+      <section>
+        <div className="head">
+          <h2>{t('Per il rilascio serve', 'Needed for release')}</h2>
+          <a href="#requisiti">{t('Modifica requisiti', 'Edit requirements')}</a>
+        </div>
+        <ul className="needs">
+          {requirements(suite, split).map(([what, why]) => (
+            <li key={why}>
+              <strong>{what}</strong>
+              {why}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section>
+        <div className="head">
+          <h2>
+            {t(
+              plural(suite.cases.length, 'caso di test', 'casi di test'),
+              plural(suite.cases.length, 'test case', 'test cases'),
+            )}
+          </h2>
+          <a href="#casi">{t('Modifica casi', 'Edit cases')}</a>
+        </div>
+        {included.length > 0 ? (
+          <>
+            <p className="muted" role="status">
+              {split === 'live'
+                ? t(
+                    `Il prossimo test usa ${plural(included.length, 'caso', 'casi')} dal vivo.`,
+                    `The next test uses ${plural(included.length, 'live case', 'live cases')}.`,
+                  )
+                : t(
+                    `Il prossimo test usa ${included.length === 1 ? '1 caso' : `i ${included.length} casi`} di ${splitLabel(split)}.`,
+                    `The next test uses the ${splitLabel(split)} group: ${plural(included.length, 'case', 'cases')}.`,
+                  )}
+            </p>
+            <CaseTable cases={included} />
+          </>
+        ) : (
+          <p className="muted">
+            {suite.cases.length === 0
+              ? t(
+                  'Non hai ancora casi di test. Aggiungi il primo in Casi di test.',
+                  'You have no test cases yet. Add the first one in Test cases.',
+                )
+              : t(`Nessun caso nel gruppo ${splitLabel(split)}.`, `No cases in ${splitLabel(split)}.`)}
+          </p>
+        )}
+        {excluded.length > 0 && (
+          <>
+            <h3 className="muted">{t('Esclusi da questo test', 'Left out of this test')}</h3>
+            <CaseTable cases={excluded} excluded />
+          </>
+        )}
+      </section>
+
+      <details className="panel more">
+        <summary>
+          {t('Usa EvalCircuit da Claude, Codex o Cursor', 'Use EvalCircuit from Claude, Codex or Cursor')}
+        </summary>
+        <p className="muted">
+          {t(
+            'Con MCP il tuo assistente può creare un test, controllare i casi e spiegarti gli errori. Lavora solo su risposte registrate: non spende soldi e non legge le tue chiavi. Per Claude Code lancia questo comando, con il percorso vero del programma.',
+            'With MCP your assistant can write a test, check the cases and explain the mistakes. It only works on recorded answers: it never spends money or reads your keys. For Claude Code run this command, with the real path of the program.',
+          )}
+        </p>
+        <Command
+          text={`claude mcp add evalcircuit -- ${t('/percorso/completo/evalcircuit', '/full/path/to/evalcircuit')} mcp`}
+        />
+        <p>
+          <a href={MCP_GUIDE} target="_blank" rel="noreferrer">
+            {t(
+              'Passi per le altre app ed elenco degli strumenti (in inglese)',
+              'Steps for other apps and the list of tools',
+            )}
+          </a>
+        </p>
+      </details>
+    </>
+  );
 }

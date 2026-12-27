@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../i18n';
 
 type JSONDraftEditorProps = {
   label: string;
@@ -28,7 +29,7 @@ export function JSONDraftEditor({ label, value, expectArray = false, onCommit }:
     try {
       const parsed: unknown = JSON.parse(next);
       if (expectArray && !Array.isArray(parsed)) {
-        throw new Error('Atteso un array JSON');
+        throw new Error(t('serve una lista tra parentesi quadre', 'a list in square brackets is needed'));
       }
       setError('');
       onCommit(parsed);
@@ -56,7 +57,8 @@ export function JSONDraftEditor({ label, value, expectArray = false, onCommit }:
       />
       {error && (
         <span className="inline-error">
-          {error}. La suite mantiene l&apos;ultima versione valida.
+          {t('JSON non valido', 'Invalid JSON')}: {error}.{' '}
+          {t("Resta attiva l'ultima versione corretta.", 'The last valid version is still in use.')}
         </span>
       )}
     </label>

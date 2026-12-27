@@ -1,0 +1,242 @@
+import { KeyboardEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { Lang, lang, t } from './i18n';
+
+const PATHS = {
+  overview: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  cases: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5',
+  methods: 'M12 3 3 8l9 5 9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
+  limits: 'M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6M14 14v6',
+  report: 'M4 4v16h16M9 16v-5M14 16V7M19 16v-3',
+  compare: 'M4 7h13l-3-3m3 3-3 3M20 17H7l3 3m-3-3 3-3',
+  review: 'M4 12l5 5L20 6',
+  pencil: 'M4 20l1-5L16 4l4 4L9 19zM13 7l4 4',
+  down: 'M12 4v11m-5-5 5 5 5-5M4 20h16',
+  up: 'M12 15V4m-5 5 5-5 5 5M4 20h16',
+  chevron: 'M6 9l6 6 6-6',
+  plus: 'M12 5v14M5 12h14',
+  close: 'M6 6l12 12M18 6 6 18',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+};
+export type IconName = keyof typeof PATHS;
+
+export function Icon({ name }: { name: IconName }) {
+  return (
+    <svg className={`icon ${name}`} aria-hidden="true" viewBox="0 0 24 24">
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
+
+/** The owl from the logo. It only appears where the program gives a result. */
+export function Owl() {
+  return (
+    <svg className="owl" aria-hidden="true" viewBox="2 12 60 39">
+      <path
+        fillRule="evenodd"
+        d="M3 13 23 21H42L61 13 53 25 57 34V40L48 50H33L39 37 37 38 32 46 27 38 25 37 31 50H16L7 40V34L11 25ZM15 27V33Q18 41 25 37ZM49 27V33Q46 41 39 37Z"
+      />
+    </svg>
+  );
+}
+
+export function FileButton(props: {
+  label: string;
+  onFile: (file: File) => void;
+  disabled?: boolean;
+  primary?: boolean;
+}) {
+  return (
+    <label className={props.primary ? 'file primary' : 'file'}>
+      <Icon name="up" />
+      {props.label}
+      <input
+        type="file"
+        accept=".json,application/json"
+        disabled={props.disabled}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          // Clearing first lets the same file be chosen twice in a row.
+          e.target.value = '';
+          if (file) props.onFile(file);
+        }}
+      />
+    </label>
+  );
+}
+
+export type Option = { value: string; label: string; hint?: string };
+
+/** A dropdown that can explain each choice, which a native select cannot. */
+export function Pick(props: { label: string; value: string; options: Option[]; onChange: (value: string) => void }) {
+  const { label, value, options, onChange } = props;
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const current = options.find((o) => o.value === value);
+
+  useEffect(() => {
+    if (!open) return;
+    const items = list.current!;
+    (items.querySelector<HTMLElement>('[aria-selected="true"]') || (items.firstElementChild as HTMLElement)).focus();
+  }, [open]);
+
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  const onKeys = (e: KeyboardEvent) => {
+    const items = [...list.current!.querySelectorAll<HTMLElement>('[role="option"]')];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (e.key === 'Escape') close();
+    else if (next === undefined) return;
+    else items[Math.max(0, Math.min(items.length - 1, next))].focus();
+    e.preventDefault();
+  };
+
+  return (
+    <div
+      className="field pick"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
+      <span id={`${id}-label`}>{label}</span>
+      <button
+        ref={button}
+        type="button"
+        // Safari gives focus to a clicked button only when tabIndex is explicit.
+        tabIndex={0}
+        className="picker"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-labelledby={`${id}-label ${id}-value`}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+          e.preventDefault();
+          setOpen(true);
+        }}
+      >
+        <span id={`${id}-value`}>{current?.label ?? value}</span>
+        <Icon name="chevron" />
+      </button>
+      {open && (
+        <div ref={list} role="listbox" aria-labelledby={`${id}-label`} className="options" onKeyDown={onKeys}>
+          {options.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={o.value === value}
+              onClick={() => {
+                if (o.value !== value) onChange(o.value);
+                close();
+              }}
+            >
+              <Icon name="review" />
+              <span>
+                <strong>{o.label}</strong>
+                {o.hint && <small>{o.hint}</small>}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** First thing a person sees where there is nothing to show yet: what goes here and how to start. */
+export function Empty({ title, children, actions }: { title: string; children: ReactNode; actions: ReactNode }) {
+  return (
+    <section className="panel empty">
+      <h2>{title}</h2>
+      <p className="muted">{children}</p>
+      <div className="actions">{actions}</div>
+    </section>
+  );
+}
+
+const NAME = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+/** A name used as a key by the engine. A wrong one stays on screen but never reaches the test. */
+export function NameField(props: { label: string; value: string; taken: string[]; onChange: (value: string) => void }) {
+  const [text, setText] = useState(props.value);
+  const id = useId();
+  const problem = (name: string) => {
+    if (name === '') return t('Scrivi un nome.', 'Write a name.');
+    if (!NAME.test(name)) {
+      return t(
+        'Usa solo lettere senza accenti, numeri, punto, trattino e due punti.',
+        'Use only plain letters, numbers, dots, dashes and colons.',
+      );
+    }
+    if (props.taken.includes(name)) return t('Questo nome è già usato.', 'This name is already taken.');
+    return '';
+  };
+  const error = problem(text);
+  return (
+    <label className="field">
+      {props.label}
+      <input
+        value={text}
+        aria-invalid={error !== ''}
+        aria-describedby={error ? id : undefined}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (!problem(e.target.value)) props.onChange(e.target.value);
+        }}
+      />
+      {error && (
+        <small id={id} className="fail">
+          {error} {t(`Per ora resta "${props.value}".`, `Keeping "${props.value}" for now.`)}
+        </small>
+      )}
+    </label>
+  );
+}
+
+export function downloadJSON(filename: string, value: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Drawn here because Windows shows flag emoji as two letters. */
+function Flag({ code }: { code: Lang }) {
+  return code === 'it' ? (
+    <svg className="flag" aria-hidden="true" viewBox="0 0 24 16">
+      <path fill="#fff" d="M0 0h24v16H0z" />
+      <path fill="#008c45" d="M0 0h8v16H0z" />
+      <path fill="#cd212a" d="M16 0h8v16h-8z" />
+    </svg>
+  ) : (
+    <svg className="flag" aria-hidden="true" viewBox="0 0 24 16">
+      <path fill="#012169" d="M0 0h24v16H0z" />
+      <path stroke="#fff" strokeWidth="3.2" d="m0 0 24 16M24 0 0 16" />
+      <path stroke="#c8102e" strokeWidth="1.4" d="m0 0 24 16M24 0 0 16" />
+      <path stroke="#fff" strokeWidth="5.4" d="M12 0v16M0 8h24" />
+      <path stroke="#c8102e" strokeWidth="3.2" d="M12 0v16M0 8h24" />
+    </svg>
+  );
+}
+
+/** Each language is named in itself, so people can find theirs without reading the other one. */
+export function LanguagePicker({ onChange }: { onChange: (next: Lang) => void }) {
+  return (
+    <div className="languages" role="group" aria-label={t('Lingua', 'Language')}>
+      {(['it', 'en'] as const).map((code) => (
+        <button key={code} lang={code} aria-pressed={lang() === code} onClick={() => onChange(code)}>
+          <Flag code={code} />
+          <span>{code === 'it' ? 'Italiano' : 'English'}</span>
+        </button>
+      ))}
+    </div>
+  );
+}

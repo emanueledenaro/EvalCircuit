@@ -50,8 +50,8 @@ results and can compare them with a previous run.
 
 ## Status
 
-The [v0.3.0 release](https://github.com/emanueledenaro/EvalCircuit/releases/tag/v0.3.0)
-includes a command line program, a local web interface and an MCP server.
+Version 0.3.1 includes a command line program, a local web interface and
+an MCP server. See the [list of releases](https://github.com/emanueledenaro/EvalCircuit/releases).
 The CLI can use saved responses, Anthropic, OpenAI-compatible chat endpoints
 or an HTTP service of your own. The web interface and MCP server work
 offline. Reports, run history and audit logs are ordinary files.
@@ -137,16 +137,28 @@ With Node.js 22 and npm installed, run the following from the repository root:
 ./evalcircuit serve --listen 127.0.0.1:8080 --ui ui/dist
 ```
 
-Open [the dashboard](http://127.0.0.1:8080). The interface is in Italian.
-Start with **Ordini PDF**, inspect case `003` under **Dataset**, then open
-**Confronto** to run the local replay. **Report** shows the result for
-each variant. Export your suite before closing the page.
+Open [the dashboard](http://127.0.0.1:8080). It speaks Italian and English:
+use the flags at the bottom of the menu, or at the top on a phone.
 
-In the UI included with this source package, **Panoramica** also lets
-you run the test directly. **Revisione** is a separate workspace for
-reviewing Italian calibration examples. The reviewer records a verdict
-before seeing the suggested answer. Save the review JSON to resume later.
-The published v0.3.0 tag predates these interface changes.
+The program starts with an example, **PDF orders**. Press **Run test**.
+**Report** says whether each variant passes, how far you can trust that
+with so few cases, and where it goes wrong. If you are happy with the
+result press **Approve report**. From then on **Compare** shows which
+cases got worse and which got better, with the answer given before and
+the one given now. Nothing is stored on the server, so save your file
+before closing the page.
+
+The interface runs only recorded answers. When a test uses a live model
+or an AI judge, **Overview** gives you the command to run in the terminal
+and a button to open the report it creates.
+
+**Human review** is for measuring an AI judge. It is empty until you load
+a file whose name ends in `revisione-umana.json`, with one question, its
+documents and one answer for each case. You give your verdict before
+seeing the suggested one. At the end, save the file and open the report
+created with the judge: the program writes `reviews.json`, ready for the
+`calibrate` command below. It takes each hash from the report and leaves
+out the answers that differ from the ones you read.
 
 ## Writing tests
 
@@ -196,8 +208,9 @@ Keep the human verdicts in a separate file. The judge may see
 A review is keyed by `variant/case/repeat/grader` and must match the
 output hash in the report.
 
-For example, given a report with a grader named `giudice` and a file
-of independent reviews in the format accepted by [Calibrate](internal/eval/calibrate.go):
+You can write this file in **Human review**, or by hand in the format
+accepted by [Calibrate](internal/eval/calibrate.go). Given a report with
+a grader named `giudice`:
 
 ```sh
 ./evalcircuit calibrate --report judged.json --judge giudice \
@@ -219,7 +232,10 @@ and documents as well. Check the contents before sending them to any
 external service.
 
 See the [operations guide](docs/operations.md) for signed baselines,
-cost limits, history, dashboard roles, audit verification, Docker and MCP.
+cost limits, history, dashboard roles, audit verification and Docker.
+
+To design tests with Claude, Codex or Cursor, see the
+[MCP guide](docs/mcp.md).
 
 ## Development
 
@@ -228,9 +244,11 @@ go test -race -cover ./...
 go vet ./...
 go test -tags=e2e -race ./e2e/...
 (cd ui && npm ci && npm test && npm run build)
+(cd ui && npx playwright install chromium && npm run test:browser)
 ```
 
-The [CI workflow](.github/workflows/ci.yml) includes the Docker smoke
+The last line opens the real program in a browser, visits every section
+and runs the example. The [CI workflow](.github/workflows/ci.yml) includes the Docker smoke
 tests and the commands used to run both example suites.
 
 ## About the project

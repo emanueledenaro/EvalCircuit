@@ -34,7 +34,7 @@ describe('detectDatasetWarnings', () => {
       { id: 'h1', split: 'holdout', category: 'a', input: 'hello world', expected: 'x' },
     ];
     const warnings = detectDatasetWarnings(cases, 1, [{ id: 'v1', provider: 'replay' }]);
-    expect(warnings.some((w) => w.includes('Contaminazione dev/holdout') && w.includes('h1'))).toBe(true);
+    expect(warnings.some((w) => w.includes('sia in Sviluppo sia in Verifica') && w.includes('h1'))).toBe(true);
   });
 
   it('distinguishes multi-turn cases by messages without false contamination', () => {
@@ -57,7 +57,7 @@ describe('detectDatasetWarnings', () => {
       },
     ];
     const warnings = detectDatasetWarnings(cases, 1, [{ id: 'v1', provider: 'replay' }]);
-    expect(warnings.some((w) => w.includes('Contaminazione'))).toBe(false);
+    expect(warnings.some((w) => w.includes('sia in Sviluppo sia in Verifica'))).toBe(false);
   });
 
   it('detects contamination on identical multi-turn messages', () => {
@@ -80,7 +80,7 @@ describe('detectDatasetWarnings', () => {
       },
     ];
     const warnings = detectDatasetWarnings(cases, 1, [{ id: 'v1', provider: 'replay' }]);
-    expect(warnings.some((w) => w.includes('Contaminazione dev/holdout') && w.includes('h1'))).toBe(true);
+    expect(warnings.some((w) => w.includes('sia in Sviluppo sia in Verifica') && w.includes('h1'))).toBe(true);
   });
 
   it('warns when critical cases exist only in dev, holdout is small, and replay repeats > 1', () => {
@@ -89,9 +89,9 @@ describe('detectDatasetWarnings', () => {
       { id: 'h1', split: 'holdout', category: 'a', critical: false, input: 'holdout-1', expected: 'x' },
     ];
     const warnings = detectDatasetWarnings(cases, 3, [{ id: 'v1', provider: 'replay' }]);
-    expect(warnings.some((w) => w.includes('casi critici presenti solo in dev'))).toBe(true);
-    expect(warnings.some((w) => w.includes('Holdout piccolo'))).toBe(true);
-    expect(warnings.some((w) => w.includes('Ripetizioni=3 su varianti replay'))).toBe(true);
+    expect(warnings.some((w) => w.includes('casi critici sono solo in Sviluppo'))).toBe(true);
+    expect(warnings.some((w) => w.includes('Hai solo 1 caso di Verifica'))).toBe(true);
+    expect(warnings.some((w) => w.includes('ripeterle 3 volte'))).toBe(true);
   });
 });
 

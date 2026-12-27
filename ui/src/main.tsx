@@ -1,354 +1,481 @@
-import {Review} from './Review';
-import {Overview,Icon} from './Overview';
-import { useEffect, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@fontsource-variable/saira/wght.css';
+import './style.css';
+import { lang, setLang, t } from './i18n';
+import { needsTerminal, Report, Suite } from './types';
+import { casesIn, plural, Run, splitLabel } from './results';
+import { downloadJSON, FileButton, Icon, IconName, LanguagePicker } from './ui';
+import { Overview } from './Overview';
+import { Review } from './Review';
+import { LimitsStep } from './components/LimitsStep';
 import { DatasetStep } from './components/DatasetStep';
 import { MethodsStep } from './components/MethodsStep';
+import { CompareStep } from './components/CompareStep';
 import { ReportStep } from './components/ReportStep';
-import { Report, Suite } from './types';
-import './style.css';
 
-const STEPS = [
-  'Panoramica',
-  'Soglie',
-  'Dataset',
-  'Varianti e controlli',
-  'Confronto',
-  'Report',
-  'Revisione',
-];
+const PAGES = [
+  { id: 'panoramica', label: () => t('Panoramica', 'Overview'), icon: 'overview' },
+  { id: 'casi', label: () => t('Casi di test', 'Test cases'), icon: 'cases' },
+  { id: 'varianti', label: () => t('Varianti e controlli', 'Variants and checks'), icon: 'methods' },
+  { id: 'requisiti', label: () => t('Requisiti', 'Requirements'), icon: 'limits' },
+  { id: 'report', label: () => 'Report', icon: 'report' },
+  { id: 'confronto', label: () => t('Confronto', 'Compare'), icon: 'compare' },
+  { id: 'revisione', label: () => t('Revisione umana', 'Human review'), icon: 'review' },
+] as const satisfies readonly { id: string; label: () => string; icon: IconName }[];
+export type PageID = (typeof PAGES)[number]['id'];
 
-function downloadJSON(filename: string, value: unknown) {
-  const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+type Notice = { kind: 'ok' | 'error'; title?: string; text: string; action?: { label: string; run: () => void } };
+
+function pageFromHash(): PageID {
+  return PAGES.find((p) => `#${p.id}` === window.location.hash)?.id || 'panoramica';
+}
+
+function isSuite(x: Suite): boolean {
+  const named = (list: unknown) =>
+    Array.isArray(list) && list.length > 0 && list.every((v) => typeof v?.id === 'string');
+  return x?.version === 1 && named(x.cases) && named(x.variants) && named(x.graders);
+}
+
+function isReport(x: Report): boolean {
+  return (
+    Array.isArray(x?.stats) &&
+    Array.isArray(x.trials) &&
+    x.trials.every((t) => Array.isArray(t?.grades) || t?.grades == null)
+  );
 }
 
 function App() {
-  const [brand,setBrand]=useState(0);
-
+  const [page, setPage] = useState<PageID>(pageFromHash);
+  const [language, setLanguage] = useState(lang);
   const [suite, setSuite] = useState<Suite | null>(null);
-  const [step, setStep] = useState(0);
-  useEffect(()=>window.scrollTo(0,0),[step]);
-  const [report, setReport] = useState<Report | null>(null);
-  const [baseline, setBaseline] = useState<Report | null>(null);
-  const [authToken, setAuthToken] = useState('');
+  const [isExample, setIsExample] = useState(true);
   const [split, setSplit] = useState('holdout');
+  const [report, setReport] = useState<Report | null>(null);
+  // The suite that produced the report, or null when the report was imported.
+  const [source, setSource] = useState<Suite | null>(null);
+  const [baseline, setBaseline] = useState<Run | null>(null);
+  // What to go back to when the person takes back an approval.
+  const [beforeApproval, setBeforeApproval] = useState<Run | null>(null);
+  const [authToken, setAuthToken] = useState('');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const running = useRef<AbortController | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [suiteDirty, setSuiteDirty] = useState(false);
+  const [reviewDirty, setReviewDirty] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  const firstPage = useRef(true);
+  const pending = useRef<Notice | null>(null);
+
+  const loadExample = () => {
+    setNotice(null);
+    fetch(t('./example.json', './example.en.json'))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data: Suite) => setSuite(data))
+      .catch(() =>
+        setNotice({
+          kind: 'error',
+          text: t(
+            "L'esempio non si è caricato. Riprova, oppure apri il tuo file.",
+            'The example did not load. Try again, or open your own file.',
+          ),
+        }),
+      );
+  };
+  useEffect(() => {
+    // Once the example has been changed or run, it is the person's work: leave it alone.
+    if (isExample && !suiteDirty && !report && !baseline) loadExample();
+  }, [language]);
 
   useEffect(() => {
-    fetch('./example.json')
-      .then((r) => r.json())
-      .then((data: Suite) => setSuite(data))
-      .catch(() => setMessage('Impossibile caricare il dataset di esempio'));
+    const onHash = () => {
+      setPage(pageFromHash());
+      setMenuOpen(false);
+      setNotice(pending.current);
+      pending.current = null;
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  if (!suite) {
-    return <main className="loading">{message || 'Caricamento EvalCircuit…'}</main>;
-  }
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.title = `${PAGES.find((p) => p.id === page)?.label()} | EvalCircuit`;
+  }, [page, language]);
+
+  useEffect(() => {
+    if (firstPage.current) {
+      firstPage.current = false;
+      return;
+    }
+    // Recent browsers return a Promise from scrollTo. An effect must not return it.
+    window.scrollTo(0, 0);
+    main.current?.focus({ preventScroll: true });
+  }, [page]);
+
+  useEffect(() => {
+    if (!suiteDirty && !reviewDirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [suiteDirty, reviewDirty]);
+
+  const go = (id: PageID, message: Notice | null = null) => {
+    if (pageFromHash() === id) {
+      setNotice(message);
+      return;
+    }
+    // Changing page clears old messages, so hand the new one to the listener.
+    pending.current = message;
+    window.location.hash = id;
+  };
 
   const updateSuite = (patch: Partial<Suite>) => {
     setSuite((prev) => (prev ? { ...prev, ...patch } : prev));
+    setSuiteDirty(true);
     setReport(null);
-    setMessage('');
+    setNotice(null);
   };
 
-  const handleFileImport = async (file: File | undefined, kind: 'suite' | 'report' | 'baseline') => {
-    if (!file) return;
+  const readJSON = async (file: File): Promise<unknown> => {
     try {
-      const parsed = JSON.parse(await file.text());
-      if (kind === 'suite') {
-        if (
-          parsed.version !== 1 ||
-          !Array.isArray(parsed.cases) ||
-          !Array.isArray(parsed.variants) ||
-          !Array.isArray(parsed.graders)
-        ) {
-          throw new Error('File suite non valido (attesa v1)');
-        }
-        setSplit(parsed.cases.some((x:{split:string})=>x.split==="holdout")?"holdout":parsed.cases[0]?.split||"dev");setSuite(parsed as Suite); setBaseline(null); setStep(0);
-        setReport(null);
-        setMessage('Suite importata correttamente');
-      } else if (kind === 'baseline') {
-        if (!Array.isArray(parsed.stats) || !Array.isArray(parsed.trials)) {
-          throw new Error('File baseline non valido');
-        }
-        setBaseline(parsed as Report);
-        setMessage('Baseline caricata: verrà inviata a /api/run per il confronto per caso');
-      } else {
-        if (!Array.isArray(parsed.stats) || !Array.isArray(parsed.trials)) {
-          throw new Error('File report non valido');
-        }
-        setReport(parsed as Report);
-        setStep(5);
-        setMessage('Report importato');
-      }
-    } catch (err) {
-      setMessage((err as Error).message);
+      return JSON.parse(await file.text());
+    } catch {
+      return null;
     }
   };
 
-  const runReplay = async () => {
-    if(suite.judge){setMessage('Il giudice AI richiede la CLI. Per valutare manualmente i casi apri Revisione.');return}
+  const openSuite = async (file: File) => {
+    const data = (await readJSON(file)) as Suite;
+    if (!isSuite(data)) {
+      setNotice({
+        kind: 'error',
+        text: t(
+          `"${file.name}" non è un file di test di EvalCircuit. Serve un JSON con version 1, cases, variants e graders.`,
+          `"${file.name}" is not an EvalCircuit test file. It must be JSON with version 1, cases, variants and graders.`,
+        ),
+      });
+      return;
+    }
+    setSuite(data);
+    setIsExample(false);
+    setSplit(['holdout', 'dev', 'live'].find((s) => casesIn(data, s).length > 0) || 'holdout');
+    setReport(null);
+    setBaseline(null);
+    setSuiteDirty(false);
+    go('panoramica', { kind: 'ok', text: t(`"${file.name}" è aperto.`, `"${file.name}" is open.`) });
+  };
+
+  const openReport = async (file: File, as: 'report' | 'baseline') => {
+    const data = (await readJSON(file)) as Report;
+    if (!isReport(data)) {
+      setNotice({
+        kind: 'error',
+        text: t(
+          `"${file.name}" non è un report di EvalCircuit. Scegli il file creato con --out.`,
+          `"${file.name}" is not an EvalCircuit report. Choose the file created with --out.`,
+        ),
+      });
+      return;
+    }
+    const clean = { ...data, trials: data.trials.map((t) => ({ ...t, grades: t.grades || [] })) };
+    if (as === 'baseline') {
+      setBaseline({ report: clean, suite: null });
+      setReport(null);
+      go('confronto', {
+        kind: 'ok',
+        text: t(
+          `"${file.name}" è il report approvato. Ora esegui il test.`,
+          `"${file.name}" is the approved report. Now run the test.`,
+        ),
+      });
+      return;
+    }
+    setReport(clean);
+    setSource(null);
+    go('report');
+  };
+
+  const saveSuite = () => {
+    downloadJSON('suite.json', suite);
+    setSuiteDirty(false);
+  };
+
+  const approve = () => {
+    if (!report) return;
+    setBeforeApproval(baseline);
+    setBaseline({ report, suite: source });
+  };
+
+  const runTest = async () => {
+    if (!suite) return;
+    const failed = (text: string, action?: Notice['action']) =>
+      setNotice({
+        kind: 'error',
+        title: t('Il test non è partito', 'The test did not start'),
+        text,
+        action: action || { label: t('Riprova', 'Try again'), run: runTest },
+      });
+    const startedFrom = pageFromHash();
+    const control = new AbortController();
+    running.current = control;
     setBusy(true);
-    setMessage('');
+    setNotice(null);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (authToken.trim() !== '') {
-        headers.Authorization = `Bearer ${authToken.trim()}`;
-      }
-      const payload: { suite: Suite; split: string; baseline?: Report } = { suite, split };
-      if (baseline) {
-        payload.baseline = baseline;
-      }
       const res = await fetch('/api/run', {
         method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
+        signal: control.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken.trim() ? { Authorization: `Bearer ${authToken.trim()}` } : {}),
+        },
+        body: JSON.stringify({ suite, split, ...(baseline ? { baseline: baseline.report } : {}) }),
       });
       if (!res.ok) {
-        throw new Error(await res.text());
+        const why = (await res.text()).trim();
+        if (res.status === 401) {
+          failed(
+            t(
+              'Questo server chiede un token di accesso. Scrivilo in Confronto e riprova.',
+              'This server asks for an access token. Enter it in Compare and try again.',
+            ),
+            {
+              label: t('Vai a Confronto', 'Go to Compare'),
+              run: () => go('confronto'),
+            },
+          );
+        } else if (why.includes('baseline')) {
+          failed(
+            t(
+              `Il report approvato non si può confrontare con questo test. Motivo: ${why}`,
+              `The approved report cannot be compared with this test. Reason: ${why}`,
+            ),
+            {
+              label: t('Vai a Confronto', 'Go to Compare'),
+              run: () => go('confronto'),
+            },
+          );
+        } else {
+          failed(
+            t(`EvalCircuit ha rifiutato il file. Motivo: ${why}`, `EvalCircuit rejected the file. Reason: ${why}`),
+          );
+        }
+        return;
       }
-      const nextReport = (await res.json()) as Report;
-      setReport(nextReport);
-      setStep(5);
-    } catch (err) {
-      setMessage(`Esecuzione locale non disponibile: ${(err as Error).message}`);
+      setReport((await res.json()) as Report);
+      setSource(suite);
+      go(baseline && startedFrom === 'confronto' ? 'confronto' : 'report');
+    } catch {
+      if (control.signal.aborted)
+        setNotice({
+          kind: 'ok',
+          text: t('Test fermato. Non è cambiato niente.', 'Test stopped. Nothing has changed.'),
+        });
+      else {
+        failed(
+          t(
+            'EvalCircuit non risponde. Controlla che "evalcircuit serve" sia ancora attivo nel terminale, poi riprova. I tuoi casi non sono andati persi.',
+            'EvalCircuit is not responding. Check that "evalcircuit serve" is still running in the terminal, then try again. Your cases are not lost.',
+          ),
+        );
+      }
     } finally {
       setBusy(false);
     }
   };
 
+  const noticeBar = (
+    <div role={notice?.kind === 'error' ? 'alert' : 'status'}>
+      {notice && (
+        <div className={`notice ${notice.kind}`}>
+          <div>
+            {notice.title && <h2>{notice.title}</h2>}
+            <p>{notice.text}</p>
+          </div>
+          {notice.action && <button onClick={notice.action.run}>{notice.action.label}</button>}
+          <button className="plain" aria-label={t('Chiudi messaggio', 'Close message')} onClick={() => setNotice(null)}>
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  if (!suite) {
+    return (
+      <main className="start">
+        <img src="/logo.png" alt="EvalCircuit" width="420" height="60" />
+        {notice ? (
+          <>
+            {noticeBar}
+            <div className="actions">
+              <button className="primary" onClick={loadExample}>
+                {t('Riprova', 'Try again')}
+              </button>
+              <FileButton label={t('Apri file', 'Open file')} onFile={openSuite} />
+            </div>
+          </>
+        ) : (
+          <p role="status">{t("Apro l'esempio…", 'Opening the example…')}</p>
+        )}
+      </main>
+    );
+  }
+
+  const unsaved = t('Modifiche da salvare', 'Unsaved changes');
+  const inTerminal = needsTerminal(suite);
+  const picked = casesIn(suite, split).length;
+  const splitButtons = (
+    <div className="field" role="group" aria-label={t('Casi da provare', 'Cases to run')}>
+      <span>{t('Casi da provare', 'Cases to run')}</span>
+      <div className="segments">
+        {['holdout', 'dev', 'all', 'live']
+          .filter((s) => s !== 'live' || casesIn(suite, s).length > 0)
+          .map((s) => {
+            const n = casesIn(suite, s).length;
+            return (
+              <button key={s} aria-pressed={split === s} disabled={busy || n === 0} onClick={() => setSplit(s)}>
+                {s === 'all' ? t('Tutti', 'All') : splitLabel(s)} <span>{n}</span>
+              </button>
+            );
+          })}
+      </div>
+    </div>
+  );
+  const runControls = (
+    <div className="run">
+      {splitButtons}
+      {!inTerminal && (
+        <button className="primary" onClick={runTest} disabled={busy || picked === 0}>
+          {busy ? t('Test in corso…', 'Running…') : t('Esegui test', 'Run test')}
+        </button>
+      )}
+    </div>
+  );
+  const progress = busy && (
+    <section className="panel progress-panel" role="status">
+      <div>
+        <h2>
+          {t(
+            `Sto provando ${plural(picked, 'caso', 'casi')} su ${plural(suite.variants.length, 'variante', 'varianti')}`,
+            `Running ${plural(picked, 'case', 'cases')} on ${plural(suite.variants.length, 'variant', 'variants')}`,
+          )}
+        </h2>
+        <div className="working" aria-hidden="true">
+          <i />
+        </div>
+        <p className="muted">
+          {t('Il risultato si apre da solo appena finisce.', 'The result opens by itself when it is done.')}
+        </p>
+      </div>
+      <button onClick={() => running.current?.abort()}>{t('Ferma test', 'Stop test')}</button>
+    </section>
+  );
+  const removed = (what: string, undo: () => void) =>
+    setNotice({
+      kind: 'ok',
+      text: t(`Hai rimosso ${what}.`, `You removed ${what}.`),
+      action: { label: t('Annulla', 'Undo'), run: () => (undo(), setNotice(null)) },
+    });
+
+  const views: Record<Exclude<PageID, 'revisione'>, () => ReactNode> = {
+    panoramica: () => (
+      <Overview
+        suite={suite}
+        split={split}
+        report={report}
+        isExample={isExample}
+        runControls={runControls}
+        onOpen={openSuite}
+        onUpdate={updateSuite}
+        onSave={saveSuite}
+        onReport={(f) => openReport(f, 'report')}
+      />
+    ),
+    casi: () => (
+      <DatasetStep suite={suite} onChange={(cases) => updateSuite({ cases })} onRemoved={removed} onOpen={openSuite} />
+    ),
+    varianti: () => <MethodsStep suite={suite} onUpdate={updateSuite} onRemoved={removed} />,
+    requisiti: () => <LimitsStep suite={suite} onUpdate={updateSuite} />,
+    report: () => (
+      <ReportStep
+        suite={suite}
+        source={source}
+        report={report}
+        approved={report !== null && report === baseline?.report}
+        onRun={runTest}
+        busy={busy}
+        onApprove={approve}
+        onUndoApprove={() => setBaseline(beforeApproval)}
+        onOpen={(f) => openReport(f, 'report')}
+        onDownload={() => downloadJSON('report.json', report)}
+      />
+    ),
+    confronto: () => (
+      <CompareStep
+        baseline={baseline}
+        run={report && { report, suite: source }}
+        busy={busy}
+        onRun={runTest}
+        authToken={authToken}
+        inTerminal={inTerminal}
+        runControls={runControls}
+        onToken={setAuthToken}
+        onBaseline={(f) => openReport(f, 'baseline')}
+        onClear={() => setBaseline(null)}
+      />
+    ),
+  };
+
   return (
     <div className="shell">
-      <aside>
-        <div className="brand"><div className={'identity logo'+brand} role="img" aria-label="EvalCircuit"/></div>
-        <nav aria-label="Valutazione">
-        {STEPS.map((label, idx) => <div key={label}>
-          {idx===0&&<div className="workspace">Configurazione</div>}
-          {idx===4&&<div className="workspace">Analisi</div>}
-          <button disabled={busy} className={step===idx?'nav active':'nav'} aria-current={step===idx?'page':undefined} onClick={()=>setStep(idx)}>
-            <Icon i={idx===6?9:idx}/>{label}{idx===2&&<small>{suite.cases.length}</small>}
-          </button></div>)}
+      <a className="skip" href="#contenuto" onClick={(e) => (e.preventDefault(), main.current?.focus())}>
+        {t('Vai al contenuto', 'Skip to content')}
+      </a>
+      <aside className={menuOpen ? 'open' : undefined}>
+        <div className="brand">
+          <img src="/logo.png" alt="EvalCircuit" width="420" height="60" />
+          <button className="toggle" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+            <Icon name={menuOpen ? 'close' : 'menu'} />
+            Menu
+          </button>
+        </div>
+        <nav aria-label={t('Sezioni', 'Sections')}>
+          {PAGES.map((p) => (
+            <a
+              key={p.id}
+              href={`#${p.id}`}
+              className={p.id === 'report' ? 'nav group' : 'nav'}
+              aria-current={page === p.id ? 'page' : undefined}
+            >
+              <Icon name={p.icon} />
+              {p.label()}
+            </a>
+          ))}
         </nav>
-        <div className="asidefoot">
-          <label className="picker">Identità visiva
-           <select aria-label="Identità visiva" value={brand} onChange={e=>setBrand(Number(e.target.value))}>
-           {['Gufo + lettering','Percorsi','Lettering','Gufo'].map((name,i)=><option value={i} key={i}>{name}</option>)}
-           </select></label>
-          <div className="status"><i/>Replay locale <small>v0.3.0</small></div>
+        <div className="files">
+          <FileButton label={t('Apri file', 'Open file')} onFile={openSuite} disabled={busy} />
+          <button onClick={saveSuite}>
+            <Icon name="down" />
+            {t('Salva file', 'Save file')}
+            {suiteDirty && <span className="dot" title={unsaved} role="img" aria-label={unsaved} />}
+          </button>
         </div>
+        <LanguagePicker
+          onChange={(next) => {
+            setLang(next);
+            setLanguage(next);
+          }}
+        />
       </aside>
-      <main>
-        <header><div className="crumb"><Icon i={step===6?9:step}/> {STEPS[step]}</div>
-          <div className="tools">
-           <button onClick={()=>document.getElementById('loadSuite')?.click()} disabled={busy}><Icon i={7}/>Importa</button>
-           <input hidden id="loadSuite" type="file" accept=".json,application/json" onChange={(e)=>{handleFileImport(e.target.files?.[0],'suite');e.target.value=''}}/>
-           <button onClick={()=>downloadJSON('suite.json',suite)}><Icon i={6}/>Esporta</button>
-          </div>
-        </header>
-        <div className="page">
-        {step!==0&&<h1 className="pageTitle">{STEPS[step]} <small>/ {suite.name}</small></h1>}
-        {message && (
-          <section role="status" className="banner warn">
-            {message}
-          </section>
-        )}
-
-        {step===0&&<>
-        <div className="run">
-          <select aria-label="Gruppo da valutare" value={split} onChange={e=>setSplit(e.target.value)}>
-            <option value="holdout">Verifica</option><option value="dev">Sviluppo</option><option value="all">Tutti tranne live</option><option value="live">Live</option>
-          </select>
-          <button className="primary" onClick={runReplay} disabled={busy}><Icon i={8}/>{busy?'In corso…':'Esegui test'}</button>
-        </div>
-        <Overview suite={suite} go={setStep} update={updateSuite}/>
-        </>}
-        {step === 1 && (
-          <div className="card">
-            <h2>Requisiti per il rilascio</h2>
-            <p className="muted">
-              Le soglie entrano nell&apos;hash della policy: qualsiasi allentamento invalida il
-              confronto con la baseline approvata.
-            </p>
-            <div className="grid triple">
-              <label className="field">
-                <span>Accuratezza minima (%)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={suite.accuracy_floor}
-                  onChange={(e) => updateSuite({ accuracy_floor: Number(e.target.value) })}
-                />
-              </label>
-              <label className="field">
-                <span>Regressione max (p.p.)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={suite.max_regression_pp}
-                  onChange={(e) => updateSuite({ max_regression_pp: Number(e.target.value) })}
-                />
-              </label>
-              <label className="field">
-                <span>Limite P95 (ms, 0 = off)</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={suite.max_p95_ms || 0}
-                  onChange={(e) => updateSuite({ max_p95_ms: Number(e.target.value) })}
-                />
-              </label>
-              <label className="field">
-                <span>Costo max / corretto (USD)</span>
-                <input
-                  type="number"
-                  step={0.0001}
-                  min={0}
-                  placeholder="nessun limite"
-                  value={suite.max_cost_per_correct_usd ?? ''}
-                  onChange={(e) =>
-                    updateSuite({
-                      max_cost_per_correct_usd:
-                        e.target.value === '' ? undefined : Number(e.target.value),
-                    })
-                  }
-                />
-              </label>
-              <label className="field">
-                <span>Ripetizioni per caso</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={suite.repeats}
-                  onChange={(e) => updateSuite({ repeats: Number(e.target.value) })}
-                />
-              </label>
-              <label className="field">
-                <span>Test in parallelo</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={32}
-                  value={suite.workers}
-                  onChange={(e) => updateSuite({ workers: Number(e.target.value) })}
-                />
-              </label>
-              <label className="field">
-                <span>Timeout richiesta (secondi)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={600}
-                  value={suite.timeout_seconds}
-                  onChange={(e) => updateSuite({ timeout_seconds: Number(e.target.value) })}
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        {step === 2 && (
-          <DatasetStep suite={suite} onChange={(cases) => updateSuite({ cases })} />
-        )}
-
-        {step === 3 && <MethodsStep suite={suite} onUpdate={updateSuite} />}
-
-        {step === 4 && (
-          <div className="card">
-            <h2>Confronta le varianti</h2>
-            <p className="muted">
-              Esegui un replay locale sui casi selezionati oppure importa report reali prodotti
-              dalla CLI per analizzare regressioni per singolo caso.
-            </p>
-            <div className="actions">
-              <select value={split} onChange={(e) => setSplit(e.target.value)}>
-                <option value="holdout">holdout</option>
-                <option value="dev">dev</option>
-                <option value="all">all</option>
-                <option value="live">live</option>
-              </select>
-              <button className="primary" disabled={busy} onClick={runReplay}>
-                {busy ? 'Valutazione in corso…' : 'Esegui replay locale'}
-              </button>
-              <label className="file">
-                Importa baseline.json
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => handleFileImport(e.target.files?.[0], 'baseline')}
-                />
-              </label>
-              <label className="file">
-                Importa report.json
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => handleFileImport(e.target.files?.[0], 'report')}
-                />
-              </label>
-            </div>
-            <div className="grid" style={{ marginTop: 12 }}>
-              <label className="field">
-                <span>Token del server locale (facoltativo)</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Solo per server protetti"
-                  value={authToken}
-                  onChange={(e) => setAuthToken(e.target.value)}
-                />
-              </label>
-            </div>
-            {baseline && (
-              <div className="item-card row">
-                <div>
-                  <strong>Baseline attiva per /api/run:</strong> {baseline.suite} ({baseline.split}) ·{' '}
-                  {baseline.stats
-                    .map((st) => `${st.variant} ${st.accuracy.toFixed(1)}%`)
-                    .join(' · ')}
-                </div>
-                <button className="quiet" onClick={() => setBaseline(null)}>
-                  Rimuovi baseline
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {step === 5 && (
-          <ReportStep
-            suite={suite}
-            report={report}
-            onDownloadReport={() => report && downloadJSON('report.json', report)}
-            onExportSuite={() => downloadJSON('suite.json', suite)}
-          />
-        )}
-
-        <div hidden={step!==6}><Review save={downloadJSON}/></div>
-        {step!==0&&step!==6&&<footer>
-          <button disabled={step === 0} onClick={() => setStep((s) => s - 1)}>
-            Indietro
-          </button>
-          <button
-            className="primary"
-            onClick={() =>
-              step < 5
-                ? setStep((s) => s + 1)
-                : downloadJSON('suite.json', suite)
-            }
-          >
-            {step < 5 ? STEPS[step+1]+' →' : 'Esporta suite.json'}
-          </button>
-        </footer>}
+      <main ref={main} id="contenuto" tabIndex={-1}>
+        {noticeBar}
+        {page !== 'revisione' && progress}
+        {page !== 'revisione' && views[page]()}
+        {/* Kept mounted so a half-finished review survives a change of page. */}
+        <div hidden={page !== 'revisione'}>
+          <Review active={page === 'revisione'} onDirty={setReviewDirty} />
         </div>
       </main>
     </div>
