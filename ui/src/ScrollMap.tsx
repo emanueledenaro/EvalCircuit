@@ -174,7 +174,8 @@ export function ScrollMap({ marks }: ScrollMapProps) {
         const top = ((y - grip.current.inside) / Math.max(1, room - thumbLong)) * hidden;
         window.scrollTo({ top, behavior: 'instant' });
         const { long } = size();
-        tell(((window.scrollY + 80) / long) * room);
+        // Names the part being read, not the one just left above.
+        tell(((window.scrollY + window.innerHeight / 4) / long) * room);
       }}
       onPointerUp={(e) => {
         // A click on a mark that the thumb covers is still a click on the mark.
