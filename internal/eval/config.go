@@ -42,32 +42,41 @@ type Variant struct {
 	OutputUSD      *float64 `json:"output_usd_per_million,omitempty"`
 }
 type Grader struct {
-	ID       string         `json:"id"`
-	Type     string         `json:"type"`
-	Path     string         `json:"path,omitempty"`
-	Value    any            `json:"value,omitempty"`
-	Pattern  string         `json:"pattern,omitempty"`
-	Schema   map[string]any `json:"schema,omitempty"`
-	Rubric   string         `json:"rubric,omitempty"`
-	Criteria []string       `json:"criteria,omitempty"`
+	ID             string         `json:"id"`
+	Type           string         `json:"type"`
+	Path           string         `json:"path,omitempty"`
+	Value          any            `json:"value,omitempty"`
+	Pattern        string         `json:"pattern,omitempty"`
+	Schema         map[string]any `json:"schema,omitempty"`
+	Rubric         string         `json:"rubric,omitempty"`
+	Criteria       []string       `json:"criteria,omitempty"`
+	Threshold      *float64       `json:"threshold,omitempty"`
+	MaxToolCalls   int            `json:"max_tool_calls,omitempty"`
+	Ordered        bool           `json:"ordered,omitempty"`
+	RequiredTools  []string       `json:"required_tools,omitempty"`
+	ForbiddenTools []string       `json:"forbidden_tools,omitempty"`
 }
 type Case struct {
-	ID       string            `json:"id"`
-	Split    string            `json:"split"`
-	Category string            `json:"category"`
-	Critical bool              `json:"critical,omitempty"`
-	Input    any               `json:"input"`
-	Expected any               `json:"expected"`
-	Graders  []Grader          `json:"graders,omitempty"`
-	Replay   map[string]Result `json:"replay,omitempty"`
+	ID            string            `json:"id"`
+	Split         string            `json:"split"`
+	Category      string            `json:"category"`
+	Critical      bool              `json:"critical,omitempty"`
+	Input         any               `json:"input"`
+	Messages      []Message         `json:"messages,omitempty"`
+	Context       []string          `json:"context,omitempty"`
+	Expected      any               `json:"expected"`
+	ExpectedTools []ToolCall        `json:"expected_tools,omitempty"`
+	Graders       []Grader          `json:"graders,omitempty"`
+	Replay        map[string]Result `json:"replay,omitempty"`
 }
 type Result struct {
-	Output        any     `json:"output"`
-	InputTokens   *int    `json:"input_tokens,omitempty"`
-	OutputTokens  *int    `json:"output_tokens,omitempty"`
-	LatencyMS     float64 `json:"latency_ms,omitempty"`
-	ModelResolved string  `json:"model_resolved,omitempty"`
-	StopReason    string  `json:"stop_reason,omitempty"`
+	Output        any        `json:"output"`
+	ToolCalls     []ToolCall `json:"tool_calls,omitempty"`
+	InputTokens   *int       `json:"input_tokens,omitempty"`
+	OutputTokens  *int       `json:"output_tokens,omitempty"`
+	LatencyMS     float64    `json:"latency_ms,omitempty"`
+	ModelResolved string     `json:"model_resolved,omitempty"`
+	StopReason    string     `json:"stop_reason,omitempty"`
 }
 
 func Decode(r io.Reader, dst any) error {
@@ -167,6 +176,11 @@ func Valid(s Suite) error {
 				return err
 			}
 		}
+		for _, m := range c.Messages {
+			if m.Role != "user" && m.Role != "assistant" && m.Role != "system" {
+				return NewErrorf(ErrorKindConfig, "invalid message role %q in case %q", m.Role, c.ID)
+			}
+		}
 		for variantID, res := range c.Replay {
 			if !nonNegativeFinite(res.LatencyMS) {
 				return NewErrorf(ErrorKindConfig, "invalid replay latency_ms for case %q variant %q", c.ID, variantID)
@@ -177,8 +191,14 @@ func Valid(s Suite) error {
 }
 
 func validGrader(g Grader, judge *Variant) error {
+	if g.Threshold != nil && !bounded(*g.Threshold, 0, 1) {
+		return NewErrorf(ErrorKindConfig, "grader %q threshold must be between 0 and 1", g.ID)
+	}
+	if g.MaxToolCalls < 0 {
+		return NewErrorf(ErrorKindConfig, "grader %q max_tool_calls must be >= 0", g.ID)
+	}
 	switch g.Type {
-	case "exact", "contains", "not_contains", "human":
+	case "exact", "contains", "not_contains", "human", "tool_calls", "rag_groundedness", "rag_context_recall":
 	case "field":
 		if !validFieldPointer(g.Path) {
 			return NewErrorf(ErrorKindConfig, "field grader %q requires a valid RFC 6901 JSON pointer starting with /", g.ID)

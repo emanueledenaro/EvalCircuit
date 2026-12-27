@@ -100,6 +100,12 @@ func (httpProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Resu
 		"model":   v.Model,
 		"case_id": c.ID,
 	}
+	if len(c.Messages) > 0 {
+		payload["messages"] = c.Messages
+	}
+	if len(c.Context) > 0 {
+		payload["context"] = c.Context
+	}
 	if v.Temperature != nil {
 		payload["temperature"] = *v.Temperature
 	}
@@ -148,14 +154,25 @@ func (anthropicProvider) Call(ctx context.Context, r Runner, v Variant, c Case) 
 		"x-api-key":         key,
 		"anthropic-version": "2023-06-01",
 	}
-	input, err := FormatValue(c.Input)
-	if err != nil {
-		return Result{}, err
+	var msgs []map[string]string
+	if len(c.Messages) > 0 {
+		for _, m := range c.Messages {
+			if m.Role == "system" {
+				continue
+			}
+			msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
+		}
+	} else {
+		input, err := FormatValue(c.Input)
+		if err != nil {
+			return Result{}, err
+		}
+		msgs = []map[string]string{{"role": "user", "content": input}}
 	}
 	payload := map[string]any{
 		"model":      v.Model,
 		"max_tokens": v.MaxTokens,
-		"messages":   []map[string]string{{"role": "user", "content": input}},
+		"messages":   msgs,
 	}
 	if v.Prompt != "" {
 		payload["system"] = v.Prompt
@@ -208,15 +225,21 @@ func (openAIProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Re
 			headers["Authorization"] = "Bearer " + key
 		}
 	}
-	input, err := FormatValue(c.Input)
-	if err != nil {
-		return Result{}, err
-	}
-	msgs := make([]map[string]string, 0, 2)
+	msgs := make([]map[string]string, 0, len(c.Messages)+2)
 	if v.Prompt != "" {
 		msgs = append(msgs, map[string]string{"role": "system", "content": v.Prompt})
 	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": input})
+	if len(c.Messages) > 0 {
+		for _, m := range c.Messages {
+			msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
+		}
+	} else {
+		input, err := FormatValue(c.Input)
+		if err != nil {
+			return Result{}, err
+		}
+		msgs = append(msgs, map[string]string{"role": "user", "content": input})
+	}
 	payload := map[string]any{
 		"model":    v.Model,
 		"messages": msgs,
@@ -243,14 +266,20 @@ func (openAIProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Re
 }
 
 // ParseOpenAI parses an OpenAI Chat Completions JSON response with strict finish_reason
-// checks, cached token awareness, and provenance extraction.
+// checks, tool_calls extraction, cached token awareness, and provenance extraction.
 func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 	var resp struct {
 		Model   string `json:"model"`
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 		Usage struct {
@@ -268,15 +297,29 @@ func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 		return Result{}, NewError(ErrorKindProvider, "OpenAI response contained no choices")
 	}
 	ch := resp.Choices[0]
-	if ch.FinishReason != "stop" {
+	if ch.FinishReason != "stop" && ch.FinishReason != "tool_calls" {
 		return Result{}, NewErrorf(ErrorKindProvider, "incomplete OpenAI response: %q", ch.FinishReason)
 	}
-	if ch.Message.Content == "" {
+	var toolCalls []ToolCall
+	for _, tc := range ch.Message.ToolCalls {
+		var args map[string]any
+		if tc.Function.Arguments != "" {
+			d := json.NewDecoder(strings.NewReader(tc.Function.Arguments))
+			d.UseNumber()
+			_ = d.Decode(&args)
+		}
+		toolCalls = append(toolCalls, ToolCall{Name: tc.Function.Name, Arguments: args})
+	}
+	if ch.Message.Content == "" && len(toolCalls) == 0 {
 		return Result{}, NewError(ErrorKindProvider, "OpenAI response contained empty content")
 	}
-	out, err := parseModelOutput(ch.Message.Content, responseFormat)
-	if err != nil {
-		return Result{}, err
+	var out any = ""
+	if ch.Message.Content != "" {
+		var err error
+		out, err = parseModelOutput(ch.Message.Content, responseFormat)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	// Cached prompt tokens have separate rates; avoid misreporting uncached pricing as exact.
 	if resp.Usage.PromptTokensDetails.CachedTokens > 0 {
@@ -284,6 +327,7 @@ func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 	}
 	return Result{
 		Output:        out,
+		ToolCalls:     toolCalls,
 		InputTokens:   resp.Usage.PromptTokens,
 		OutputTokens:  resp.Usage.CompletionTokens,
 		ModelResolved: resp.Model,

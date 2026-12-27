@@ -174,7 +174,14 @@ func EstimateMaxTrialCost(v Variant, c Case, s Suite) (float64, bool) {
 			return 0, false
 		}
 		// UTF-8 byte length + protocol overhead is a conservative upper bound on BPE input tokens.
-		inTok := len(v.Prompt) + len(inStr) + 256
+		inBytes := len(v.Prompt) + len(inStr) + 256
+		for _, m := range c.Messages {
+			inBytes += len(m.Role) + len(m.Content) + 16
+		}
+		for _, ctxPassage := range c.Context {
+			inBytes += len(ctxPassage) + 8
+		}
+		inTok := inBytes
 		outTok := v.MaxTokens
 		maxOutputBytes = v.MaxTokens * 4
 		total += (*v.InputUSD*float64(inTok) + *v.OutputUSD*float64(outTok)) / 1e6
