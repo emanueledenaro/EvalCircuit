@@ -14,9 +14,8 @@ export type ReviewItem = {
 };
 export type ReviewFile = { dataset?: string; casi: ReviewItem[] };
 
-export function parseReviewFile(raw: string): ReviewFile {
-  const data = JSON.parse(raw) as ReviewFile;
-  const valid =
+export function isReviewFile(data: ReviewFile): boolean {
+  return (
     Array.isArray(data?.casi) &&
     data.casi.length > 0 &&
     data.casi.every(
@@ -26,8 +25,13 @@ export function parseReviewFile(raw: string): ReviewFile {
         typeof c.risposta === 'string' &&
         Array.isArray(c.documenti) &&
         [null, undefined, 'correct', 'incorrect'].includes(c.verdetto_umano),
-    );
-  if (!valid) throw new Error('not a review file');
+    )
+  );
+}
+
+export function parseReviewFile(raw: string): ReviewFile {
+  const data = JSON.parse(raw) as ReviewFile;
+  if (!isReviewFile(data)) throw new Error('not a review file');
   return data;
 }
 

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { t } from '../i18n';
+import { addressParam, setAddressParam } from '../browser';
 import { detectDatasetWarnings, EvalCase, Suite } from '../types';
 import { asText, caseQuestion, casesNeeded, splitLabel } from '../results';
 import { EditorFoot, Empty, FileButton, Icon, Message, NameField, Pick } from '../ui';
@@ -63,8 +64,21 @@ function ValueField(props: {
 
 export function DatasetStep({ suite, onChange, onRemoved, onOpen }: Props) {
   const [asJSON, setAsJSON] = useState(false);
-  const [open, setOpen] = useState<number | null>(null);
-  const [search, setSearch] = useState('');
+  // The address can ask for one case, or for the cases that match some words.
+  const [open, setOpen] = useState<number | null>(() => {
+    const wanted = addressParam('caso');
+    const at = suite.cases.findIndex((c) => c.id === wanted);
+    return at < 0 ? null : at;
+  });
+  const [search, setSearch] = useState(() => (open === null ? addressParam('cerca') : ''));
+  useEffect(() => {
+    if (open !== null) document.querySelector('main .line[open]')?.scrollIntoView({ block: 'center' });
+  }, []);
+  const openID = open === null ? '' : suite.cases[open]?.id || '';
+  useEffect(() => {
+    setAddressParam('caso', openID);
+    setAddressParam('cerca', search.trim());
+  }, [openID, search]);
   const needed = casesNeeded(suite.accuracy_floor) ?? undefined;
   const warnings = detectDatasetWarnings(suite.cases, suite.repeats, suite.variants, needed);
   const words = search.trim().toLowerCase();

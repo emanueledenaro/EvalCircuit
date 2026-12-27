@@ -16,6 +16,7 @@ const PATHS = {
   plus: 'M12 5v14M5 12h14',
   minus: 'M5 12h14',
   close: 'M6 6l12 12M18 6 6 18',
+  search: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13M15.5 15.5 21 21',
   trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5',
   menu: 'M4 7h16M4 12h16M4 17h16',
 };
@@ -283,29 +284,32 @@ type NumberProps = {
 /** A number with its own buttons. A wrong one stays on screen but never reaches the test. */
 export function NumberField(props: NumberProps) {
   const { label, hint, value, min, max, step = 1, whole, required, placeholder, onChange } = props;
-  const [text, setText] = useState(value === undefined ? '' : String(value));
+  // Italian writes decimals with a comma. Both signs are understood in both languages.
+  const show = (n: number | undefined) => (n === undefined ? '' : String(n).replace('.', t(',', '.')));
+  const parse = (raw: string) => Number(raw.trim().replace(',', '.'));
+  const [text, setText] = useState(show(value));
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
 
   // The value can change from outside, for example with Undo. What is being typed is left alone.
   useEffect(() => {
-    if (document.activeElement !== input.current) setText(value === undefined ? '' : String(value));
-  }, [value]);
+    if (document.activeElement !== input.current) setText(show(value));
+  }, [value, lang()]);
 
   const problem = (raw: string) => {
     if (raw.trim() === '') return Boolean(required);
-    const n = Number(raw);
+    const n = parse(raw);
     return !Number.isFinite(n) || n < min || (max !== undefined && n > max) || Boolean(whole && !Number.isInteger(n));
   };
   const write = (raw: string) => {
     setText(raw);
-    if (!problem(raw)) onChange(raw.trim() === '' ? undefined : Number(raw));
+    if (!problem(raw)) onChange(raw.trim() === '' ? undefined : parse(raw));
   };
-  const now = Number.isFinite(Number(text)) ? Number(text) : (value ?? min);
+  const now = Number.isFinite(parse(text)) ? parse(text) : (value ?? min);
   const move = (by: 1 | -1) => {
     // Rounded because 0.1 + 0.2 is not 0.3 for a computer.
     const next = Number((now + by * step).toFixed(6));
-    write(String(Math.max(min, Math.min(max ?? Infinity, next))));
+    write(show(Math.max(min, Math.min(max ?? Infinity, next))));
   };
   const range =
     max === undefined
@@ -315,7 +319,7 @@ export function NumberField(props: NumberProps) {
         : t(`Scrivi un numero da ${min} a ${max}.`, `Enter a number from ${min} to ${max}.`);
   const wrong = problem(text);
   const note = wrong
-    ? `${range} ${value === undefined ? '' : t(`Per ora resta ${value}.`, `Keeping ${value} for now.`)}`
+    ? `${range} ${value === undefined ? '' : t(`Per ora resta ${show(value)}.`, `Keeping ${value} for now.`)}`
     : hint;
   // The arrow keys do the same as the buttons, so these stay out of the way of Tab and screen readers.
   const stepper = (by: 1 | -1, off: boolean) => (
@@ -340,8 +344,7 @@ export function NumberField(props: NumberProps) {
           placeholder={placeholder}
           aria-invalid={wrong}
           aria-describedby={note ? id : undefined}
-          // Italian keyboards write decimals with a comma.
-          onChange={(e) => write(e.target.value.replace(',', '.'))}
+          onChange={(e) => write(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
             e.preventDefault();
@@ -388,7 +391,11 @@ export function ListField({ label, value, placeholder, onChange }: ListProps) {
 }
 
 export function downloadJSON(filename: string, value: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+  download(filename, JSON.stringify(value, null, 2), 'application/json');
+}
+
+export function download(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;

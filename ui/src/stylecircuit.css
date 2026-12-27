@@ -1,0 +1,41 @@
+/* StyleCircuit 0.1.0, tokens for the light theme. Copied from the library: change them there. */
+:root {
+  --sc-1: 4px;
+  --sc-2: 8px;
+  --sc-3: 12px;
+  --sc-4: 16px;
+  --sc-6: 24px;
+  --sc-8: 32px;
+  --sc-12: 48px;
+  --sc-cut-s: 6px;
+  --sc-cut: 8px;
+  --sc-cut-l: 12px;
+  --sc-cut-xl: 32px;
+}
+:root,
+[data-theme='light'] {
+  --sc-brand: #ffd204;
+  --sc-brand-hover: #ffe46b;
+  --sc-on-brand: #0d0d0d;
+  --sc-shell: #0d0d0d;
+  --sc-shell-soft: #2e2e2c;
+  --sc-shell-line: #0d0d0d;
+  --sc-on-shell: #ffffff;
+  --sc-on-shell-muted: #d3d4ce;
+  --sc-ground: #f2f2ef;
+  --sc-surface: #ffffff;
+  --sc-surface-soft: #f2f2ef;
+  --sc-ink: #141413;
+  --sc-on-ink: #ffffff;
+  --sc-muted: #5a5b55;
+  --sc-line: #d9dad3;
+  --sc-hair: #e8e8e3;
+  --sc-edge: #85867e;
+  --sc-track: #dcdcd5;
+  --sc-message: #fff3b8;
+  --sc-pass: #0f6340;
+  --sc-pass-soft: #e9f4ec;
+  --sc-fail: #a92c1b;
+  --sc-fail-soft: #fcebe7;
+  --sc-fail-fill: #a92c1b;
+}

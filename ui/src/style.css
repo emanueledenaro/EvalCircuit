@@ -6,7 +6,7 @@
   Cut corners, like the owl's head, on everything: 8 on fields and buttons, 12 on main
   actions and panels, 32 on the result. Safari and Firefox round them instead.
 
-  Places: in a message the action follows its text and closing stays in the corner;
+  Places: in a message the action is always at the far right, next to closing;
   in an open item, removing sits alone in the last row, on the far side.
 
   Motion has three moves, each with a meaning:
@@ -18,26 +18,27 @@
   Screens: the menu follows the window, everything in main follows the width of main,
   because the menu takes 248px of it. Groups fill their rows: no item is left alone.
 */
+/* The values are those of StyleCircuit, the look shared by the Circuit series. */
 :root {
-  --yellow: #ffd204;
-  --black: #0d0d0d;
-  --ink: #141413;
-  --muted: #5a5b55;
-  --ground: #f2f2ef;
-  --white: #ffffff;
-  --line: #d9dad3;
-  --hair: #e8e8e3;
-  --edge: #85867e;
-  --track: #dcdcd5;
-  --message: #fff3b8;
-  --green: #0f6340;
-  --green-soft: #e9f4ec;
-  --red: #a92c1b;
-  --red-soft: #fcebe7;
+  --yellow: var(--sc-brand);
+  --black: var(--sc-shell);
+  --ink: var(--sc-ink);
+  --muted: var(--sc-muted);
+  --ground: var(--sc-ground);
+  --white: var(--sc-surface);
+  --line: var(--sc-line);
+  --hair: var(--sc-hair);
+  --edge: var(--sc-edge);
+  --track: var(--sc-track);
+  --message: var(--sc-message);
+  --green: var(--sc-pass);
+  --green-soft: var(--sc-pass-soft);
+  --red: var(--sc-fail);
+  --red-soft: var(--sc-fail-soft);
   --title: 'Saira Variable', Saira, sans-serif;
   --gutter: 48px;
-  --cut: 8px;
-  --cut-big: 12px;
+  --cut: var(--sc-cut);
+  --cut-big: var(--sc-cut-l);
   --quick: 0.16s;
   --move: 0.26s;
   --show: 0.5s;
@@ -284,6 +285,17 @@ button:disabled {
   align-items: center;
 }
 
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.quiet {
+  border-color: transparent;
+  background-color: transparent;
+}
 /* Shell */
 .skip {
   position: absolute;
@@ -326,6 +338,29 @@ aside img,
 }
 .sheet {
   display: contents;
+}
+.find {
+  --sweep: #2e2e2c;
+  justify-content: flex-start;
+  margin-bottom: -16px;
+  padding: 0 12px;
+  border-color: #4a4a47;
+  background-color: transparent;
+  color: #d3d4ce;
+  font-weight: 400;
+}
+.find:hover:not(:disabled) {
+  border-color: #77786f;
+  color: var(--white);
+}
+.find kbd {
+  margin-left: auto;
+  border: 0;
+  padding: 0;
+  color: #a5a69f;
+}
+.files small {
+  color: #a5a69f;
 }
 aside nav {
   flex: 1;
@@ -525,6 +560,10 @@ main > div > section {
   border-radius: var(--cut-big);
   background: var(--message);
 }
+/* Without a close button the action goes up to the edge. */
+.say:last-child {
+  grid-column: 2 / -1;
+}
 /* The mark, the first line, the action and the close button share a line 44 tall. */
 .mark {
   display: grid;
@@ -545,12 +584,20 @@ main > div > section {
 .say {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 20px;
+  gap: 0 24px;
   align-items: flex-start;
 }
 .say > div {
-  max-width: 76ch;
+  flex: 1 1 280px;
   padding: 10px 0;
+}
+.say p {
+  max-width: 76ch;
+}
+.say > button,
+.say > .file,
+.say > a {
+  margin-left: auto;
 }
 .say p + p {
   margin-top: 8px;
@@ -577,9 +624,6 @@ main > div > section {
 .notice.error h2 {
   margin-bottom: 4px;
   color: var(--red);
-}
-.say:has(h2) > button {
-  margin-bottom: 8px;
 }
 .notice.error .say > button {
   --sweep: var(--white);
@@ -1299,6 +1343,13 @@ input[aria-invalid='true']:not([type='checkbox'], [type='file']),
   border-radius: var(--cut-big);
   background: var(--white);
 }
+table,
+.needs,
+.id,
+.segments,
+.facts {
+  font-variant-numeric: tabular-nums;
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -1572,6 +1623,92 @@ kbd {
   align-items: center;
   justify-content: space-between;
 }
+/* Windows over the page */
+dialog {
+  color: var(--ink);
+  border: 0;
+}
+dialog::backdrop {
+  background: rgb(13 13 13 / 0.6);
+  animation: appear var(--move) ease-out;
+}
+.palette {
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(560px, calc(100dvh - 32px));
+  margin: max(16px, 12vh) auto auto;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--white);
+}
+.palette[open] {
+  display: flex;
+  flex-direction: column;
+  animation: rise var(--move) var(--snap);
+}
+.palette .ask {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 8px 8px 8px 20px;
+  border-bottom: 2px solid var(--yellow);
+}
+.palette .ask input:not([type='checkbox'], [type='file']) {
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 18px;
+}
+.found {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+}
+.found .group {
+  display: block;
+  padding: 12px 12px 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.found button {
+  --sweep: var(--ink);
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background-color: transparent;
+  text-align: left;
+  transition: none;
+}
+.found button > span {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  align-items: baseline;
+  min-width: 0;
+  white-space: normal;
+}
+.found strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.found small {
+  color: var(--muted);
+}
+.found button[aria-selected='true'] {
+  background-position: 0 0;
+  color: var(--white);
+}
+.found button[aria-selected='true'] small {
+  color: #d3d4ce;
+}
+.palette .none {
+  padding: 8px 20px 24px;
+}
+
 /* The menu moves on top when the window cannot hold it next to the content. */
 @media (max-width: 1279px) {
   :root {
@@ -1660,6 +1797,17 @@ kbd {
     padding: 0;
     border: 0;
   }
+  .find {
+    flex: none;
+    min-height: 48px;
+    margin: 16px var(--gutter) 0;
+  }
+  .find kbd {
+    display: none;
+  }
+  .files small {
+    grid-column: 1 / -1;
+  }
   aside nav .group {
     display: block;
     padding: 0 12px 4px;
@@ -1729,6 +1877,13 @@ kbd {
   }
   main {
     padding-top: 24px;
+  }
+}
+
+@media (max-width: 1023px) and (max-height: 700px) {
+  .find,
+  .files small {
+    display: none;
   }
 }
 

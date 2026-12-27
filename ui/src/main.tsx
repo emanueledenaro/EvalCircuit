@@ -1,13 +1,24 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/saira/wght.css';
+import './stylecircuit.css';
 import './style.css';
 import { lang, setLang, t } from './i18n';
 import { needsTerminal, Report, Suite } from './types';
-import { casesIn, plural, Run, splitLabel } from './results';
+import { caseQuestion, casesIn, plural, Run, splitLabel } from './results';
 import { downloadJSON, FileButton, Icon, IconName, LanguagePicker, Message, Owl } from './ui';
 import { Overview } from './Overview';
 import { Review } from './Review';
+import { Entry, Palette, SHORTCUT } from './Palette';
+import {
+  addressParam,
+  clock,
+  dropDraft,
+  readDraft,
+  setAddressParam,
+  SUITE_DRAFT,
+  writeDraft,
+} from './browser';
 import { LimitsStep } from './components/LimitsStep';
 import { DatasetStep } from './components/DatasetStep';
 import { MethodsStep } from './components/MethodsStep';
@@ -32,7 +43,8 @@ const GROUPS = [
 type Notice = { kind: 'ok' | 'error'; title?: string; text: string; action?: { label: string; run: () => void } };
 
 function pageFromHash(): PageID {
-  return PAGES.find((p) => `#${p.id}` === window.location.hash)?.id || 'panoramica';
+  const id = window.location.hash.slice(1).split('?')[0];
+  return PAGES.find((p) => p.id === id)?.id || 'panoramica';
 }
 
 function isSuite(x: Suite): boolean {
@@ -49,12 +61,20 @@ function isReport(x: Report): boolean {
   );
 }
 
+const SPLITS = ['holdout', 'dev', 'all', 'live'];
+/** The group of cases in the address, if this test has any case in it. */
+function splitFromAddress(suite: Suite): string | null {
+  const wanted = addressParam('gruppo');
+  return SPLITS.includes(wanted) && casesIn(suite, wanted).length > 0 ? wanted : null;
+}
+
 function App() {
+  const [draft] = useState(() => readDraft<Suite>(SUITE_DRAFT, isSuite));
   const [page, setPage] = useState<PageID>(pageFromHash);
   const [language, setLanguage] = useState(lang);
-  const [suite, setSuite] = useState<Suite | null>(null);
-  const [isExample, setIsExample] = useState(true);
-  const [split, setSplit] = useState('holdout');
+  const [suite, setSuite] = useState<Suite | null>(draft?.data ?? null);
+  const [isExample, setIsExample] = useState(!draft);
+  const [split, setSplit] = useState(() => (draft && splitFromAddress(draft.data)) || 'holdout');
   const [report, setReport] = useState<Report | null>(null);
   // The suite that produced the report, or null when the report was imported.
   const [source, setSource] = useState<Suite | null>(null);
@@ -66,7 +86,14 @@ function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const running = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [suiteDirty, setSuiteDirty] = useState(false);
+  const [suiteDirty, setSuiteDirty] = useState(draft?.unsaved ?? false);
+  // Once the example has been changed or run, it is the person's work: leave it alone.
+  const [mine, setMine] = useState(Boolean(draft));
+  const [savedAt, setSavedAt] = useState<number | null>(draft?.at ?? null);
+  const [searching, setSearching] = useState(false);
+  // Goes up when the address asks for something inside a page, so that page opens it.
+  const [visit, setVisit] = useState(0);
+  const filePicker = useRef<HTMLInputElement>(null);
   const [reviewDirty, setReviewDirty] = useState(false);
   const main = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -77,7 +104,10 @@ function App() {
     setNotice(null);
     fetch(t('./example.json', './example.en.json'))
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((data: Suite) => setSuite(data))
+      .then((data: Suite) => {
+        setSuite(data);
+        setSplit((now) => splitFromAddress(data) || now);
+      })
       .catch(() =>
         setNotice({
           kind: 'error',
@@ -89,13 +119,80 @@ function App() {
       );
   };
   useEffect(() => {
-    // Once the example has been changed or run, it is the person's work: leave it alone.
-    if (isExample && !suiteDirty && !report && !baseline) loadExample();
+    if (!mine && !report && !baseline) loadExample();
   }, [language]);
+
+  const startOver = () => {
+    const before = { suite, suiteDirty, isExample, split };
+    dropDraft(SUITE_DRAFT);
+    setMine(false);
+    setSavedAt(null);
+    setIsExample(true);
+    setSuiteDirty(false);
+    setSplit('holdout');
+    setReport(null);
+    setBaseline(null);
+    loadExample();
+    setNotice({
+      kind: 'ok',
+      text: t("Sei tornato all'esempio.", 'You are back to the example.'),
+      action: {
+        label: t('Annulla', 'Undo'),
+        run: () => {
+          setSuite(before.suite);
+          setSuiteDirty(before.suiteDirty);
+          setIsExample(before.isExample);
+          setSplit(before.split);
+          setMine(true);
+          setNotice(null);
+        },
+      },
+    });
+  };
+  useEffect(() => {
+    if (!draft) return;
+    setNotice({
+      kind: 'ok',
+      text: t(
+        `Hai ritrovato "${draft.data.name}", salvato in questo browser alle ${clock(draft.at)}.`,
+        `Here is "${draft.data.name}" again, saved in this browser at ${clock(draft.at)}.`,
+      ),
+      action: { label: t("Torna all'esempio", 'Back to the example'), run: startOver },
+    });
+  }, []);
+
+  // Work is kept in this browser as it changes, so closing the page by mistake loses nothing.
+  useEffect(() => {
+    if (!mine || !suite) return;
+    const keep = () => setSavedAt(writeDraft(SUITE_DRAFT, suite, suiteDirty));
+    const timer = setTimeout(keep, 400);
+    const leaving = () => writeDraft(SUITE_DRAFT, suite, suiteDirty);
+    window.addEventListener('pagehide', leaving);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', leaving);
+    };
+  }, [mine, suite, suiteDirty]);
+
+  useEffect(() => {
+    if (page === 'panoramica' || page === 'confronto') setAddressParam('gruppo', split === 'holdout' ? '' : split);
+  }, [page, split]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'k' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      setMenuOpen(false);
+      setSearching((open) => !open);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     const onHash = () => {
       setPage(pageFromHash());
+      if (window.location.hash.includes('?')) setVisit((n) => n + 1);
       setMenuOpen(false);
       setNotice(pending.current);
       pending.current = null;
@@ -138,11 +235,12 @@ function App() {
   }, [page]);
 
   useEffect(() => {
-    if (!suiteDirty && !reviewDirty) return;
+    // With a copy in this browser there is nothing to lose.
+    if (!(suiteDirty && savedAt === null) && !reviewDirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [suiteDirty, reviewDirty]);
+  }, [suiteDirty, savedAt, reviewDirty]);
 
   const go = (id: PageID, message: Notice | null = null) => {
     if (pageFromHash() === id) {
@@ -157,6 +255,7 @@ function App() {
   const updateSuite = (patch: Partial<Suite>) => {
     setSuite((prev) => (prev ? { ...prev, ...patch } : prev));
     setSuiteDirty(true);
+    setMine(true);
     setReport(null);
     setNotice(null);
   };
@@ -187,6 +286,7 @@ function App() {
     setReport(null);
     setBaseline(null);
     setSuiteDirty(false);
+    setMine(true);
     go('panoramica', { kind: 'ok', text: t(`"${file.name}" è aperto.`, `"${file.name}" is open.`) });
   };
 
@@ -231,14 +331,14 @@ function App() {
     setBaseline({ report, suite: source });
   };
 
-  const runTest = async () => {
-    if (!suite) return;
+  const runTest = async (): Promise<boolean> => {
+    if (!suite) return false;
     const failed = (text: string, action?: Notice['action']) =>
       setNotice({
         kind: 'error',
         title: t('Il test non è partito', 'The test did not start'),
         text,
-        action: action || { label: t('Riprova', 'Try again'), run: runTest },
+        action: action || { label: t('Riprova', 'Try again'), run: () => void runTest() },
       });
     const startedFrom = pageFromHash();
     const control = new AbortController();
@@ -284,11 +384,12 @@ function App() {
             t(`EvalCircuit ha rifiutato il file. Motivo: ${why}`, `EvalCircuit rejected the file. Reason: ${why}`),
           );
         }
-        return;
+        return false;
       }
       setReport((await res.json()) as Report);
       setSource(suite);
       go(baseline && startedFrom === 'confronto' ? 'confronto' : 'report');
+      return true;
     } catch {
       if (control.signal.aborted)
         setNotice({
@@ -303,6 +404,7 @@ function App() {
           ),
         );
       }
+      return false;
     } finally {
       setBusy(false);
     }
@@ -351,8 +453,7 @@ function App() {
     <div className="field" role="group" aria-label={t('Casi da provare', 'Cases to run')}>
       <span>{t('Casi da provare', 'Cases to run')}</span>
       <div className="segments">
-        {['holdout', 'dev', 'all', 'live']
-          .filter((s) => s !== 'live' || casesIn(suite, s).length > 0)
+        {SPLITS.filter((s) => s !== 'live' || casesIn(suite, s).length > 0)
           .map((s) => {
             const n = casesIn(suite, s).length;
             return (
@@ -368,7 +469,7 @@ function App() {
     <div className="run">
       {splitButtons}
       {!inTerminal && (
-        <button className="primary" onClick={runTest} disabled={busy || picked === 0}>
+        <button className="primary" onClick={() => void runTest()} disabled={busy || picked === 0}>
           {busy ? t('Test in corso…', 'Running…') : t('Esegui test', 'Run test')}
         </button>
       )}
@@ -416,9 +517,9 @@ function App() {
       />
     ),
     casi: () => (
-      <DatasetStep suite={suite} onChange={(cases) => updateSuite({ cases })} onRemoved={removed} onOpen={openSuite} />
+      <DatasetStep key={visit} suite={suite} onChange={(cases) => updateSuite({ cases })} onRemoved={removed} onOpen={openSuite} />
     ),
-    varianti: () => <MethodsStep suite={suite} onUpdate={updateSuite} onRemoved={removed} />,
+    varianti: () => <MethodsStep key={visit} suite={suite} onUpdate={updateSuite} onRemoved={removed} />,
     requisiti: () => <LimitsStep suite={suite} onUpdate={updateSuite} />,
     report: () => (
       <ReportStep
@@ -426,7 +527,7 @@ function App() {
         source={source}
         report={report}
         approved={report !== null && report === baseline?.report}
-        onRun={runTest}
+        onRun={() => void runTest()}
         busy={busy}
         onApprove={approve}
         onUndoApprove={() => setBaseline(beforeApproval)}
@@ -439,7 +540,7 @@ function App() {
         baseline={baseline}
         run={report && { report, suite: source }}
         busy={busy}
-        onRun={runTest}
+        onRun={() => void runTest()}
         authToken={authToken}
         inTerminal={inTerminal}
         runControls={runControls}
@@ -450,8 +551,73 @@ function App() {
     ),
   };
 
+  const languages = (
+    <LanguagePicker
+      onChange={(next) => {
+        setLang(next);
+        setLanguage(next);
+      }}
+    />
+  );
+  const inside = (page: PageID, name: string, value: string) => () => {
+    window.location.hash = `${page}?${name}=${encodeURIComponent(value)}`;
+  };
+  const places: Entry[] = PAGES.map((p) => ({
+    group: t('Pagine', 'Pages'),
+    label: p.label(),
+    icon: p.icon,
+    run: () => go(p.id),
+  }));
+  const commands: Entry[] = [
+    ...(inTerminal || busy || picked === 0
+      ? []
+      : [{ label: t('Esegui test', 'Run test'), icon: 'report' as const, run: () => void runTest() }]),
+    { label: t('Apri file', 'Open file'), icon: 'up' as const, run: () => filePicker.current?.click() },
+    { label: t('Salva file', 'Save file'), icon: 'down' as const, run: saveSuite },
+  ].map((c) => ({ ...c, group: t('Comandi', 'Commands') }));
+  const records: Entry[] = [
+    ...suite.cases.map((c) => ({
+      group: t('Casi', 'Cases'),
+      label: c.id,
+      hint: caseQuestion(c).slice(0, 140),
+      icon: 'cases' as const,
+      run: inside('casi', 'caso', c.id),
+    })),
+    ...suite.variants.map((v) => ({
+      group: t('Varianti', 'Variants'),
+      label: v.id,
+      hint: v.model || undefined,
+      icon: 'methods' as const,
+      run: inside('varianti', 'variante', v.id),
+    })),
+    ...suite.graders.map((g) => ({
+      group: t('Controlli', 'Checks'),
+      label: g.id,
+      icon: 'review' as const,
+      run: inside('varianti', 'controllo', g.id),
+    })),
+  ];
+
   return (
     <div className="shell">
+      {searching && (
+        <Palette
+          entries={[...places, ...commands, ...records]}
+          first={places.length + commands.length}
+          onClose={() => setSearching(false)}
+        />
+      )}
+      <input
+        ref={filePicker}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void openSuite(file);
+        }}
+      />
       <a className="skip" href="#contenuto" onClick={(e) => (e.preventDefault(), main.current?.focus())}>
         {t('Vai al contenuto', 'Skip to content')}
       </a>
@@ -472,6 +638,17 @@ function App() {
           </button>
         </div>
         <div className="sheet" id="menu">
+          <button
+            className="find"
+            onClick={() => {
+              setMenuOpen(false);
+              setSearching(true);
+            }}
+          >
+            <Icon name="search" />
+            {t('Cerca', 'Search')}
+            <kbd aria-hidden="true">{SHORTCUT}</kbd>
+          </button>
           <nav aria-label={t('Sezioni', 'Sections')}>
             {GROUPS.map((group) => (
               <div key={group.from} role="group" aria-label={group.label()}>
@@ -507,14 +684,16 @@ function App() {
               {t('Salva file', 'Save file')}
               {suiteDirty && <span className="dot" title={unsaved} role="img" aria-label={unsaved} />}
             </button>
+            {mine && (
+              <small>
+                {savedAt
+                  ? t(`Bozza salvata qui alle ${clock(savedAt)}`, `Draft saved here at ${clock(savedAt)}`)
+                  : t('Bozza non salvata: usa Salva file', 'Draft not saved: use Save file')}
+              </small>
+            )}
           </div>
         </div>
-        <LanguagePicker
-          onChange={(next) => {
-            setLang(next);
-            setLanguage(next);
-          }}
-        />
+        {languages}
       </aside>
       <main ref={main} id="contenuto" tabIndex={-1} inert={menuOpen}>
         {noticeBar}

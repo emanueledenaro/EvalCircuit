@@ -357,3 +357,32 @@ export function changedCases(kind: 'worse' | 'better', diff: VariantDiff, now: R
     };
   });
 }
+
+/** One row for each trial, for a spreadsheet. */
+export function reportCSV(report: Report): string {
+  const cell = (value: unknown) => {
+    const text = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+    // A spreadsheet runs a cell that starts like a formula, and answers can come from anyone.
+    const safe = typeof value !== 'number' && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return /[",;\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+  };
+  const rows: unknown[][] = [
+    ['variant', 'case', 'category', 'repeat', 'critical', 'passed', 'failed_checks', 'reasons', 'output'],
+    ...report.trials.map((x) => {
+      const failed = x.grades.filter((g) => g.verdict !== 'correct');
+      return [
+        x.variant,
+        x.case,
+        x.category,
+        x.repeat,
+        Boolean(x.critical),
+        x.passed,
+        failed.map((g) => g.grader).join(' '),
+        x.error || failed.map((g) => g.reason).filter(Boolean).join(' '),
+        x.output,
+      ];
+    }),
+  ];
+  // The mark at the start tells Excel that accents are UTF-8.
+  return `\ufeff${rows.map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`;
+}

@@ -1,22 +1,32 @@
 import { useEffect, useState } from 'react';
 import { t } from './i18n';
+import { clock, readDraft, REVIEW_DRAFT, writeDraft } from './browser';
 import { Report } from './types';
-import { buildLabels, gradersIn, HumanVerdict, LabelExport, parseReviewFile, ReviewFile } from './reviews';
+import { buildLabels, gradersIn, HumanVerdict, isReviewFile, LabelExport, parseReviewFile, ReviewFile } from './reviews';
 import { plural } from './results';
 import { downloadJSON, Empty, FileButton, Icon, Pick } from './ui';
 
 type Props = { active: boolean; onDirty: (dirty: boolean) => void };
 
 export function Review({ active, onDirty }: Props) {
-  const [data, setData] = useState<ReviewFile | null>(null);
-  const [index, setIndex] = useState(0);
+  // Verdicts are kept in this browser as they are given, so a closed page loses none.
+  const [draft] = useState(() => readDraft<ReviewFile>(REVIEW_DRAFT, isReviewFile));
+  const [data, setData] = useState<ReviewFile | null>(draft?.data ?? null);
+  const [savedAt, setSavedAt] = useState<number | null>(draft?.at ?? null);
+  const [index, setIndex] = useState(() =>
+    Math.max(0, draft?.data.casi.findIndex((c) => !c.verdetto_umano) ?? 0),
+  );
   const [error, setError] = useState('');
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(draft?.unsaved ?? false);
   const [saved, setSaved] = useState(false);
   // The last screen, shown once every case has a verdict.
   const [atEnd, setAtEnd] = useState(false);
 
-  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  // Leaving the page is a risk only when the browser could not keep a copy.
+  useEffect(() => onDirty(dirty && savedAt === null), [dirty, savedAt, onDirty]);
+  useEffect(() => {
+    if (data) setSavedAt(writeDraft(REVIEW_DRAFT, data, dirty));
+  }, [data, dirty]);
 
   const cases = data?.casi || [];
   const current = cases[index];
@@ -161,8 +171,8 @@ export function Review({ active, onDirty }: Props) {
             {dirty ? (
               <p className="muted">
                 {t(
-                  'I voti non sono ancora salvati. Se chiudi la pagina li perdi.',
-                  'Your verdicts are not saved yet. Closing the page loses them.',
+                  'I voti sono solo in questo browser. Salvali in un file per usarli.',
+                  'Your verdicts are only in this browser. Save them to a file to use them.',
                 )}
               </p>
             ) : (
@@ -191,8 +201,9 @@ export function Review({ active, onDirty }: Props) {
       <div className="top">
         <div>
           <h1>{t('Revisione umana', 'Human review')}</h1>
-          <p className="lead" aria-live="polite">
-            {counter}
+          <p className="lead">
+            <span aria-live="polite">{counter}</span>
+            {dirty && savedAt && t(`. Copia in questo browser delle ${clock(savedAt)}`, `. Copy in this browser from ${clock(savedAt)}`)}
           </p>
         </div>
         <div className="actions">

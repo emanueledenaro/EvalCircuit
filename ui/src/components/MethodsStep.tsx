@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { t } from '../i18n';
+import { addressParam, setAddressParam } from '../browser';
 import { Grader, Suite, Variant } from '../types';
 import { EditorFoot, Icon, ListField, Message, NameField, NumberField, Option, Pick } from '../ui';
 import { JSONDraftEditor } from './JSONDraftEditor';
@@ -52,8 +53,21 @@ function freeID(prefix: string, used: { id: string }[]): string {
 
 export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
   const [devGraders, setDevGraders] = useState(false);
-  const [openVariant, setOpenVariant] = useState<number | null>(null);
-  const [openGrader, setOpenGrader] = useState<number | null>(null);
+  const wanted = (name: string, list: { id: string }[]) => () => {
+    const at = list.findIndex((x) => x.id === addressParam(name));
+    return at < 0 ? null : at;
+  };
+  const [openVariant, setOpenVariant] = useState<number | null>(wanted('variante', suite.variants));
+  const [openGrader, setOpenGrader] = useState<number | null>(wanted('controllo', suite.graders));
+  useEffect(() => {
+    document.querySelector('main .line[open]')?.scrollIntoView({ block: 'nearest' });
+  }, []);
+  const variantID = openVariant === null ? '' : suite.variants[openVariant]?.id || '';
+  const graderID = openGrader === null ? '' : suite.graders[openGrader]?.id || '';
+  useEffect(() => {
+    setAddressParam('variante', variantID);
+    setAddressParam('controllo', graderID);
+  }, [variantID, graderID]);
 
   const updateVariant = (idx: number, patch: Partial<Variant>) => {
     onUpdate({

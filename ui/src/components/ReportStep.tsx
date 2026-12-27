@@ -11,8 +11,9 @@ import {
   sampleSize,
   splitLabel,
   whyBlocked,
+  reportCSV,
 } from '../results';
-import { Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
+import { download, Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
 import { SuiteCommand } from './Command';
 
 type Props = {
@@ -214,6 +215,13 @@ export function ReportStep(props: Props) {
               ? t('Il risultato', 'The result')
               : t('Le varianti a confronto', 'Variants side by side')}
           </h2>
+          <button
+            className="quiet noprint"
+            onClick={() => download('report.csv', reportCSV(report), 'text/csv;charset=utf-8')}
+          >
+            <Icon name="down" />
+            {t('Scarica CSV', 'Download CSV')}
+          </button>
         </div>
         <div className="tablewrap">
           <table>

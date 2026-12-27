@@ -372,9 +372,9 @@ test('a number field moves by one step with buttons and arrow keys, inside its l
   const plus = page.locator('.number', { has: cost }).locator('button').last();
   await plus.click();
   await plus.click();
-  await expect(cost).toHaveValue('0.12');
+  await expect(cost).toHaveValue('0,12');
   await cost.press('ArrowDown');
-  await expect(cost).toHaveValue('0.11');
+  await expect(cost).toHaveValue('0,11');
 
   const drop = page.getByLabel('Calo massimo (punti percentuali)');
   await expect(page.locator('.number', { has: drop }).locator('button').first()).toBeDisabled();
@@ -405,4 +405,49 @@ test('nothing moves for people who ask for less motion', async ({ page }) => {
   await button(page, 'Esegui test').click();
   await expect(page.locator('.verdict')).toBeVisible();
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+});
+
+test('search finds a case in spite of a typo and opens it with the keyboard', async ({ page }) => {
+  await start(page);
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('combobox');
+  await expect(search).toBeFocused();
+  await search.fill('aqcuisto');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await search.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('details.line[open]')).toContainText('Acquisto C50');
+  // The address keeps the same case open after a reload.
+  expect(page.url()).toContain('caso=004');
+  await page.reload();
+  await expect(page.locator('details.line[open]')).toContainText('Acquisto C50');
+
+  await page.keyboard.press('Control+k');
+  await search.fill('xyzxyz');
+  await expect(page.getByText('Niente per "xyzxyz"')).toBeVisible();
+  await search.fill('esegui');
+  await search.press('Enter');
+  await expect(page.locator('.verdict')).toBeVisible();
+});
+
+test('changes survive a closed page, and the example can come back', async ({ page }) => {
+  await start(page);
+  await go(page, 'Requisiti');
+  await page.getByLabel('Risposte corrette, minimo (%)').fill('77');
+  await expect(page.getByText('Bozza salvata qui alle')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Hai ritrovato "Ordini PDF"')).toBeVisible();
+  await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('77');
+  await button(page, "Torna all'esempio").click();
+  await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('90');
+  await button(page, 'Annulla').click();
+  await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('77');
+});
+
+test('the action of a message is at its far right', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await start(page);
+  const message = (await page.locator('.notice').boundingBox())!;
+  const action = (await page.locator('.notice .file').boundingBox())!;
+  expect(message.x + message.width - (action.x + action.width)).toBeLessThan(24);
 });

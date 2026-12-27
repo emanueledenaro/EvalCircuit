@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { outputHash, buildLabels } from './reviews';
-import { casesNeeded, changedCases, describeVerdict } from './results';
+import { casesNeeded, changedCases, describeVerdict, reportCSV } from './results';
+import { score } from './search';
 import { Report, Stat, Suite, Trial } from './types';
 
 const stat = (patch: Partial<Stat>): Stat => ({
@@ -130,5 +131,29 @@ describe('labels for calibrate', () => {
       'g',
     );
     expect(out).toEqual({ labels: { 'v/a/0/g': { hash, verdict: 'correct' } }, unreviewed: 0, changed: 1 });
+  });
+});
+
+describe('search', () => {
+  it('forgives accents and typos, but wants every word', () => {
+    expect(score('quantita', 'SKU K-2, quantità non indicata')).toBeGreaterThan(0);
+    expect(score('aqcuisto', 'Acquisto C50')).toBeGreaterThan(0);
+    expect(score('acquisto B44', 'Acquisto C50')).toBe(0);
+    expect(score('xyz', 'Acquisto C50')).toBe(0);
+  });
+  it('puts an exact start before a typo', () => {
+    expect(score('caso', 'caso-1')).toBeGreaterThan(score('csao', 'caso-1'));
+  });
+});
+
+describe('CSV', () => {
+  it('quotes text and never lets an answer run as a formula', () => {
+    const csv = reportCSV(
+      report({ trials: [trial({ output: '=HYPERLINK("http://x")' }), trial({ case: 'b,"c"', output: '-2' })] }),
+    );
+    const lines = csv.trim().split('\r\n');
+    expect(lines[1]).toContain(`"'=HYPERLINK(""http://x"")"`);
+    expect(lines[2]).toContain('"b,""c"""');
+    expect(lines[2]).toContain("'-2");
   });
 });
