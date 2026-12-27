@@ -3,7 +3,7 @@ import { t } from './i18n';
 import { Report } from './types';
 import { buildLabels, gradersIn, HumanVerdict, LabelExport, parseReviewFile, ReviewFile } from './reviews';
 import { plural } from './results';
-import { downloadJSON, Empty, FileButton, Icon } from './ui';
+import { downloadJSON, Empty, FileButton, Icon, Pick } from './ui';
 
 type Props = { active: boolean; onDirty: (dirty: boolean) => void };
 
@@ -42,7 +42,7 @@ export function Review({ active, onDirty }: Props) {
     if (!active || !data || atEnd) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (e.ctrlKey || e.metaKey || e.altKey || el.closest('input, textarea, select')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || el.closest('input, textarea, .pick')) return;
       if (e.key === '1') update({ verdetto_umano: 'correct' });
       else if (e.key === '2') update({ verdetto_umano: 'incorrect' });
       else if (e.key === 'ArrowRight') move(index + 1);
@@ -269,17 +269,17 @@ export function Review({ active, onDirty }: Props) {
           <button disabled={index === 0} onClick={() => move(index - 1)}>
             {t('Precedente', 'Previous')}
           </button>
-          <label>
-            <span>{t('Caso', 'Case')}</span>
-            <select value={index} onChange={(e) => move(Number(e.target.value))}>
-              {cases.map((c, i) => (
-                <option key={c.id} value={i}>
-                  {t(`${i + 1} di ${cases.length}`, `${i + 1} of ${cases.length}`)}
-                  {c.verdetto_umano ? t(', valutato', ', reviewed') : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Pick
+            inline
+            label={t('Caso', 'Case')}
+            value={String(index)}
+            options={cases.map((c, i) => ({
+              value: String(i),
+              label: t(`${i + 1} di ${cases.length}`, `${i + 1} of ${cases.length}`),
+              hint: c.verdetto_umano ? t('Valutato', 'Reviewed') : undefined,
+            }))}
+            onChange={(value) => move(Number(value))}
+          />
           {following >= 0 ? (
             <button className="primary" disabled={!current.verdetto_umano} onClick={() => move(following)}>
               {t('Prossimo caso', 'Next case')}
@@ -370,15 +370,13 @@ function Export({ data, done }: { data: ReviewFile; done: number }) {
           onFile={open}
         />
         {graders.length > 1 && (
-          <label className="field">
-            {t('Giudice', 'Judge')}
-            <select value={grader} onChange={(e) => setGrader(e.target.value)}>
-              <option value="">{t('Scegli', 'Choose')}</option>
-              {graders.map((g) => (
-                <option key={g}>{g}</option>
-              ))}
-            </select>
-          </label>
+          <Pick
+            inline
+            label={t('Giudice', 'Judge')}
+            value={grader}
+            options={[{ value: '', label: t('Scegli', 'Choose') }, ...graders.map((g) => ({ value: g, label: g }))]}
+            onChange={setGrader}
+          />
         )}
       </div>
       {error && (

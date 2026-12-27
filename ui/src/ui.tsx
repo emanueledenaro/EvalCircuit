@@ -14,6 +14,7 @@ const PATHS = {
   up: 'M12 15V4m-5 5 5-5 5 5M4 20h16',
   chevron: 'M6 9l6 6 6-6',
   plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
   close: 'M6 6l12 12M18 6 6 18',
   menu: 'M4 7h16M4 12h16M4 17h16',
 };
@@ -27,7 +28,7 @@ export function Icon({ name }: { name: IconName }) {
   );
 }
 
-/** The owl from the logo. It only appears where the program gives a result. */
+/** The owl from the logo. It appears where the program works on a test or gives its result. */
 export function Owl() {
   return (
     <svg className="owl" aria-hidden="true" viewBox="2 12 60 39">
@@ -35,6 +36,8 @@ export function Owl() {
         fillRule="evenodd"
         d="M3 13 23 21H42L61 13 53 25 57 34V40L48 50H33L39 37 37 38 32 46 27 38 25 37 31 50H16L7 40V34L11 25ZM15 27V33Q18 41 25 37ZM49 27V33Q46 41 39 37Z"
       />
+      <path className="lid" d="M15 27V33Q18 41 25 37Z" />
+      <path className="lid" d="M49 27V33Q46 41 39 37Z" />
     </svg>
   );
 }
@@ -78,7 +81,13 @@ export function FileButton(props: {
 export type Option = { value: string; label: string; hint?: string };
 
 /** A dropdown that can explain each choice, which a native select cannot. */
-export function Pick(props: { label: string; value: string; options: Option[]; onChange: (value: string) => void }) {
+export function Pick(props: {
+  label: string;
+  value: string;
+  options: Option[];
+  inline?: boolean;
+  onChange: (value: string) => void;
+}) {
   const { label, value, options, onChange } = props;
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -108,7 +117,7 @@ export function Pick(props: { label: string; value: string; options: Option[]; o
 
   return (
     <div
-      className="field pick"
+      className={props.inline ? 'field pick inline' : 'field pick'}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
       }}
@@ -206,6 +215,126 @@ export function NameField(props: { label: string; value: string; taken: string[]
           {error} {t(`Per ora resta "${props.value}".`, `Keeping "${props.value}" for now.`)}
         </small>
       )}
+    </label>
+  );
+}
+
+type NumberProps = {
+  label: string;
+  hint?: string;
+  value: number | undefined;
+  min: number;
+  max?: number;
+  step?: number;
+  whole?: boolean;
+  required?: boolean;
+  placeholder?: string;
+  onChange: (value: number | undefined) => void;
+};
+
+/** A number with its own buttons. A wrong one stays on screen but never reaches the test. */
+export function NumberField(props: NumberProps) {
+  const { label, hint, value, min, max, step = 1, whole, required, placeholder, onChange } = props;
+  const [text, setText] = useState(value === undefined ? '' : String(value));
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+
+  // The value can change from outside, for example with Undo. What is being typed is left alone.
+  useEffect(() => {
+    if (document.activeElement !== input.current) setText(value === undefined ? '' : String(value));
+  }, [value]);
+
+  const problem = (raw: string) => {
+    if (raw.trim() === '') return Boolean(required);
+    const n = Number(raw);
+    return !Number.isFinite(n) || n < min || (max !== undefined && n > max) || Boolean(whole && !Number.isInteger(n));
+  };
+  const write = (raw: string) => {
+    setText(raw);
+    if (!problem(raw)) onChange(raw.trim() === '' ? undefined : Number(raw));
+  };
+  const now = Number.isFinite(Number(text)) ? Number(text) : (value ?? min);
+  const move = (by: 1 | -1) => {
+    // Rounded because 0.1 + 0.2 is not 0.3 for a computer.
+    const next = Number((now + by * step).toFixed(6));
+    write(String(Math.max(min, Math.min(max ?? Infinity, next))));
+  };
+  const range =
+    max === undefined
+      ? t(`Scrivi un numero da ${min} in su.`, `Enter a number, ${min} or more.`)
+      : whole
+        ? t(`Scrivi un numero intero da ${min} a ${max}.`, `Enter a whole number from ${min} to ${max}.`)
+        : t(`Scrivi un numero da ${min} a ${max}.`, `Enter a number from ${min} to ${max}.`);
+  const wrong = problem(text);
+  const note = wrong
+    ? `${range} ${value === undefined ? '' : t(`Per ora resta ${value}.`, `Keeping ${value} for now.`)}`
+    : hint;
+  // The arrow keys do the same as the buttons, so these stay out of the way of Tab and screen readers.
+  const stepper = (by: 1 | -1, off: boolean) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      disabled={off}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => move(by)}
+    >
+      <Icon name={by === 1 ? 'plus' : 'minus'} />
+    </button>
+  );
+  return (
+    <label className="field">
+      {label}
+      <span className="number">
+        <input
+          ref={input}
+          inputMode="decimal"
+          value={text}
+          placeholder={placeholder}
+          aria-invalid={wrong}
+          aria-describedby={note ? id : undefined}
+          // Italian keyboards write decimals with a comma.
+          onChange={(e) => write(e.target.value.replace(',', '.'))}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            e.preventDefault();
+            move(e.key === 'ArrowUp' ? 1 : -1);
+          }}
+        />
+        <span aria-hidden="true">
+          {stepper(-1, now <= min)}
+          {stepper(1, max !== undefined && now >= max)}
+        </span>
+      </span>
+      {note && (
+        <small id={id} className={wrong ? 'fail' : undefined}>
+          {note}
+        </small>
+      )}
+    </label>
+  );
+}
+
+type ListProps = { label: string; value: string[]; placeholder?: string; onChange: (value: string[]) => void };
+
+/** Names separated by commas. The text is kept as typed, or the comma would vanish while writing it. */
+export function ListField({ label, value, placeholder, onChange }: ListProps) {
+  const [text, setText] = useState(value.join(', '));
+  return (
+    <label className="field">
+      {label}
+      <input
+        value={text}
+        placeholder={placeholder}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(
+            e.target.value
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean),
+          );
+        }}
+      />
     </label>
   );
 }

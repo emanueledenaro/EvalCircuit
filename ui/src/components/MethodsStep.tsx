@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { t } from '../i18n';
 import { Grader, Suite, Variant } from '../types';
-import { Icon, NameField, Option, Pick } from '../ui';
+import { Icon, ListField, NameField, NumberField, Option, Pick } from '../ui';
 import { JSONDraftEditor } from './JSONDraftEditor';
 
 type Props = {
@@ -216,16 +216,16 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                           />
                         </label>
                       ) : (
-                        <label className="field">
-                          {t('Lunghezza massima (token)', 'Maximum length (tokens)')}
-                          <input
-                            type="number"
-                            min={1}
-                            max={65536}
-                            value={v.max_tokens || 1024}
-                            onChange={(e) => updateVariant(idx, { max_tokens: Number(e.target.value) })}
-                          />
-                        </label>
+                        <NumberField
+                          label={t('Lunghezza massima (token)', 'Maximum length (tokens)')}
+                          required
+                          whole
+                          min={1}
+                          max={65536}
+                          step={256}
+                          value={v.max_tokens || 1024}
+                          onChange={(max_tokens) => updateVariant(idx, { max_tokens })}
+                        />
                       )}
                     </div>
                   )}
@@ -233,50 +233,29 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                   <details className="inner">
                     <summary>{t('Costi e temperatura', 'Costs and temperature')}</summary>
                     <div className="grid three">
-                      <label className="field">
-                        {t('Temperatura', 'Temperature')}
-                        <input
-                          type="number"
-                          step={0.1}
-                          min={0}
-                          max={2}
-                          value={v.temperature ?? ''}
-                          placeholder={t('Predefinita', 'Default')}
-                          onChange={(e) =>
-                            updateVariant(idx, {
-                              temperature: e.target.value === '' ? undefined : Number(e.target.value),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="field">
-                        {t('Dollari per milione di token in ingresso', 'Dollars per million input tokens')}
-                        <input
-                          type="number"
-                          step={0.001}
-                          min={0}
-                          value={v.input_usd_per_million ?? ''}
-                          onChange={(e) =>
-                            updateVariant(idx, {
-                              input_usd_per_million: e.target.value === '' ? undefined : Number(e.target.value),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="field">
-                        {t('Dollari per milione di token in uscita', 'Dollars per million output tokens')}
-                        <input
-                          type="number"
-                          step={0.001}
-                          min={0}
-                          value={v.output_usd_per_million ?? ''}
-                          onChange={(e) =>
-                            updateVariant(idx, {
-                              output_usd_per_million: e.target.value === '' ? undefined : Number(e.target.value),
-                            })
-                          }
-                        />
-                      </label>
+                      <NumberField
+                        label={t('Temperatura', 'Temperature')}
+                        min={0}
+                        max={2}
+                        step={0.1}
+                        value={v.temperature}
+                        placeholder={t('Predefinita', 'Default')}
+                        onChange={(temperature) => updateVariant(idx, { temperature })}
+                      />
+                      <NumberField
+                        label={t('Dollari per milione di token in ingresso', 'Dollars per million input tokens')}
+                        min={0}
+                        step={0.1}
+                        value={v.input_usd_per_million}
+                        onChange={(input_usd_per_million) => updateVariant(idx, { input_usd_per_million })}
+                      />
+                      <NumberField
+                        label={t('Dollari per milione di token in uscita', 'Dollars per million output tokens')}
+                        min={0}
+                        step={0.1}
+                        value={v.output_usd_per_million}
+                        onChange={(output_usd_per_million) => updateVariant(idx, { output_usd_per_million })}
+                      />
                     </div>
                   </details>
                   {suite.variants.length > 1 && (
@@ -396,50 +375,26 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                     )}
                     {g.type === 'tool_calls' && (
                       <div className="grid three">
-                        <label className="field">
-                          {t('Azioni obbligatorie, separate da virgola', 'Required actions, separated by commas')}
-                          <input
-                            value={(g.required_tools || []).join(', ')}
-                            placeholder="lookup_order, search_kb"
-                            onChange={(e) =>
-                              updateGrader(idx, {
-                                required_tools: e.target.value
-                                  .split(',')
-                                  .map((s) => s.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                          />
-                        </label>
-                        <label className="field">
-                          {t('Azioni vietate, separate da virgola', 'Forbidden actions, separated by commas')}
-                          <input
-                            value={(g.forbidden_tools || []).join(', ')}
-                            placeholder="delete_account"
-                            onChange={(e) =>
-                              updateGrader(idx, {
-                                forbidden_tools: e.target.value
-                                  .split(',')
-                                  .map((s) => s.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                          />
-                        </label>
-                        <label className="field">
-                          {t('Numero massimo di azioni', 'Maximum number of actions')}
-                          <input
-                            type="number"
-                            min={0}
-                            value={g.max_tool_calls ?? ''}
-                            placeholder={t('Nessun limite', 'No limit')}
-                            onChange={(e) =>
-                              updateGrader(idx, {
-                                max_tool_calls: e.target.value === '' ? undefined : Number(e.target.value),
-                              })
-                            }
-                          />
-                        </label>
+                        <ListField
+                          label={t('Azioni obbligatorie, separate da virgola', 'Required actions, separated by commas')}
+                          value={g.required_tools || []}
+                          placeholder="lookup_order, search_kb"
+                          onChange={(required_tools) => updateGrader(idx, { required_tools })}
+                        />
+                        <ListField
+                          label={t('Azioni vietate, separate da virgola', 'Forbidden actions, separated by commas')}
+                          value={g.forbidden_tools || []}
+                          placeholder="delete_account"
+                          onChange={(forbidden_tools) => updateGrader(idx, { forbidden_tools })}
+                        />
+                        <NumberField
+                          label={t('Numero massimo di azioni', 'Maximum number of actions')}
+                          whole
+                          min={0}
+                          value={g.max_tool_calls}
+                          placeholder={t('Nessun limite', 'No limit')}
+                          onChange={(max_tool_calls) => updateGrader(idx, { max_tool_calls })}
+                        />
                         <label className="check">
                           <input
                             type="checkbox"
@@ -451,27 +406,19 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                       </div>
                     )}
                     {(g.type === 'rag_groundedness' || g.type === 'rag_context_recall') && (
-                      <label className="field">
-                        {t('Quante parole devono coincidere, da 0 a 1', 'How many words must match, from 0 to 1')}
-                        <input
-                          type="number"
-                          step={0.05}
-                          min={0}
-                          max={1}
-                          value={g.threshold ?? 0.7}
-                          onChange={(e) =>
-                            updateGrader(idx, {
-                              threshold: e.target.value === '' ? undefined : Number(e.target.value),
-                            })
-                          }
-                        />
-                        <small>
-                          {t(
-                            'Confronta le parole, non il significato. Può bloccare una risposta giusta detta in altro modo.',
-                            'It compares words, not meaning. It can block a right answer said in another way.',
-                          )}
-                        </small>
-                      </label>
+                      <NumberField
+                        label={t('Quante parole devono coincidere, da 0 a 1', 'How many words must match, from 0 to 1')}
+                        hint={t(
+                          'Confronta le parole, non il significato. Può bloccare una risposta giusta detta in altro modo.',
+                          'It compares words, not meaning. It can block a right answer said in another way.',
+                        )}
+                        required
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={g.threshold ?? 0.7}
+                        onChange={(threshold) => updateGrader(idx, { threshold })}
+                      />
                     )}
                     {g.type === 'judge' && (
                       <label className="field">

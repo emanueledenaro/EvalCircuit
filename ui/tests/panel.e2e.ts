@@ -363,3 +363,46 @@ test('nothing breaks between a small phone and a large screen', async ({ page })
     }
   }
 });
+
+test('a number field moves by one step with buttons and arrow keys, inside its limits', async ({ page }) => {
+  await start(page);
+  await go(page, 'Requisiti');
+  const cost = page.getByLabel('Costo massimo (USD)');
+  await cost.fill('0,1');
+  const plus = page.locator('.number', { has: cost }).locator('button').last();
+  await plus.click();
+  await plus.click();
+  await expect(cost).toHaveValue('0.12');
+  await cost.press('ArrowDown');
+  await expect(cost).toHaveValue('0.11');
+
+  const drop = page.getByLabel('Calo massimo (punti percentuali)');
+  await expect(page.locator('.number', { has: drop }).locator('button').first()).toBeDisabled();
+  await drop.press('ArrowDown');
+  await expect(drop).toHaveValue('0');
+  await go(page, 'Panoramica');
+  await expect(page.locator('.needs')).toContainText('0,11');
+});
+
+test('names separated by commas can be typed one key at a time', async ({ page }) => {
+  const suite = JSON.parse(await readFile('public/example.json', 'utf8'));
+  suite.graders.push({ id: 'azioni', type: 'tool_calls', required_tools: [] });
+  await start(page);
+  await page.locator('aside input[type=file]').setInputFiles(json('tools.json', suite));
+  await go(page, 'Varianti e controlli');
+  await page.locator('details.line', { hasText: 'azioni' }).locator('summary').click();
+  const required = page.getByLabel('Azioni obbligatorie, separate da virgola');
+  await required.pressSequentially('cerca, invia');
+  await expect(required).toHaveValue('cerca, invia');
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Salva file' }).click()]);
+  const saved = JSON.parse(await readFile(await file.path(), 'utf8'));
+  expect(saved.graders.at(-1).required_tools).toEqual(['cerca', 'invia']);
+});
+
+test('nothing moves for people who ask for less motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await button(page, 'Esegui test').click();
+  await expect(page.locator('.verdict')).toBeVisible();
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+});

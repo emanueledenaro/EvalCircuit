@@ -5,7 +5,7 @@ import './style.css';
 import { lang, setLang, t } from './i18n';
 import { needsTerminal, Report, Suite } from './types';
 import { casesIn, plural, Run, splitLabel } from './results';
-import { downloadJSON, FileButton, Icon, IconName, LanguagePicker } from './ui';
+import { downloadJSON, FileButton, Icon, IconName, LanguagePicker, Owl } from './ui';
 import { Overview } from './Overview';
 import { Review } from './Review';
 import { LimitsStep } from './components/LimitsStep';
@@ -378,6 +378,7 @@ function App() {
   );
   const progress = busy && (
     <section className="panel progress-panel" role="status">
+      <Owl />
       <div>
         <h2>
           {t(
