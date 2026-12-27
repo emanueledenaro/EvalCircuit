@@ -767,6 +767,8 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(await page.evaluate(faintText), 'pointed at').toEqual([]);
     for (const [link] of SECTIONS) {
       await go(page, link);
+      // The old page is still there until the new one is drawn.
+      await expect(page).toHaveTitle(`${link} | EvalCircuit`);
       const line = page.locator('details.line').first();
       if (await line.count()) await line.locator('> summary').click();
       expect(await page.evaluate(faintText), link).toEqual([]);
