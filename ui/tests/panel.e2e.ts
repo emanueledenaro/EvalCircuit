@@ -528,7 +528,7 @@ test('the tour shows a release being blocked, then gives the work back', async (
   await go(page, 'Panoramica');
   await expect(next).toContainText('1 di 4 fatti');
   await next.getByRole('link', { name: 'Blocca i rilasci in automatico' }).click();
-  await expect(page.getByLabel('Comando da terminale')).toBeVisible();
+  await expect(page.getByLabel('Testo del file')).toBeVisible();
   await page.reload();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
@@ -784,3 +784,18 @@ for (const scheme of ['light', 'dark'] as const) {
     }
   });
 }
+
+test('gives the files that block releases on GitHub', async ({ page }) => {
+  await start(page);
+  await go(page, 'Report');
+  await page.getByText('Blocca i rilasci in automatico').click();
+  await expect(button(page, 'approved.json')).toBeDisabled();
+  await button(page, 'Esegui test').click();
+  await button(page, 'Approva report').click();
+  await page.getByText('Blocca i rilasci in automatico').click();
+  await expect(page.getByLabel('Testo del file')).toContainText('baseline: approved.json');
+  const saved = page.waitForEvent('download');
+  await button(page, 'approved.json').click();
+  expect((await saved).suggestedFilename()).toBe('approved.json');
+  expect(JSON.parse(await readFile(await (await saved).path(), 'utf8')).gate_passed).toBe(false);
+});

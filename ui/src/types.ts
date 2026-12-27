@@ -335,16 +335,59 @@ export function needsTerminal(suite: Suite): boolean {
   return Boolean(suite.judge) || suite.variants.some((v) => v.provider !== 'replay');
 }
 
+/** The command that blocks a release, for any CI. */
 export function buildHandoffCommand(suite: Suite): string {
   const target = suite.variants[suite.variants.length - 1];
   const variantID = target?.id || 'candidate';
+  if (!needsTerminal(suite)) {
+    return [
+      `evalcircuit run --config suite.json --variant ${JSON.stringify(variantID)}`,
+      '--baseline approved.json --fail-on-regression',
+      '--out report.json --summary summary.md',
+    ].join(' \\\n  ');
+  }
   const extras = networkFlags(suite, target ? [target] : []);
   const suffix = extras.length > 0 ? ' ' + extras.join(' ') : '';
   return [
     'evalcircuit run --config suite.json --split holdout \\',
-    `  --variant ${JSON.stringify(variantID)} --baseline approved.json \\`,
+    `  --variant ${JSON.stringify(variantID)} --baseline approved.json --fail-on-regression \\`,
     '  --require-real --allow-network --max-budget-usd <LIMIT> \\',
     `  --baseline-key-env <SIGN_KEY_ENV> --require-signed-baseline${suffix} \\`,
     '  --out report.json',
+  ].join('\n');
+}
+
+/** Must be a version that has been released, because GitHub downloads it. A test keeps it equal to package.json. */
+export const ACTION = 'emanueledenaro/EvalCircuit@v0.5.0';
+
+/** The file that makes GitHub run the test on every pull request. */
+export function buildWorkflow(suite: Suite, language: string): string {
+  const target = suite.variants[suite.variants.length - 1];
+  const live = needsTerminal(suite);
+  const flags = live
+    ? ['--allow-network', '--max-budget-usd=1.00', ...networkFlags(suite, target ? [target] : [])].map((f) =>
+        f.replace(' ', '='),
+      )
+    : [];
+  const keys = [...new Set(flags.filter((f) => f.startsWith('--bind-key=')).map((f) => f.split('=').pop()!))];
+  return [
+    'name: EvalCircuit',
+    'on: pull_request',
+    'permissions:',
+    '  contents: read',
+    '  pull-requests: write',
+    'jobs:',
+    '  eval:',
+    '    runs-on: ubuntu-latest',
+    ...(keys.length ? ['    env:', ...keys.map((k) => `      ${k}: \${{ secrets.${k} }}`)] : []),
+    '    steps:',
+    '      - uses: actions/checkout@v4',
+    `      - uses: ${ACTION}`,
+    '        with:',
+    '          config: suite.json',
+    '          baseline: approved.json',
+    `          variant: ${JSON.stringify(target?.id || 'candidate')}`,
+    `          language: ${language}`,
+    ...(flags.length ? ['          args: |', ...flags.map((f) => `            ${f}`)] : []),
   ].join('\n');
 }

@@ -2,7 +2,7 @@ import { Message, useCopy } from '../ui';
 import { t } from '../i18n';
 import { Suite, unsafeInTerminal } from '../types';
 
-type Props = { text: string; primary?: boolean; onCopied?: () => void };
+type Props = { text: string; label?: 'file'; primary?: boolean; onCopied?: () => void };
 
 /** A command built from the suite. It is not shown when a value of the suite could run something else. */
 export function SuiteCommand({ suite, ...command }: Props & { suite: Suite }) {
@@ -20,18 +20,21 @@ export function SuiteCommand({ suite, ...command }: Props & { suite: Suite }) {
   );
 }
 
-export function Command({ text, primary, onCopied }: Props) {
+export function Command({ text, label, primary, onCopied }: Props) {
   const [state, copy] = useCopy();
   return (
     <div className="command">
-      <pre tabIndex={0} aria-label={t('Comando da terminale', 'Terminal command')}>
+      <pre
+        tabIndex={0}
+        aria-label={label ? t('Testo del file', 'Text of the file') : t('Comando da terminale', 'Terminal command')}
+      >
         {text}
       </pre>
       <button className={primary ? 'primary' : undefined} onClick={() => (void copy(text), onCopied?.())}>
         <span aria-live="polite">
           {
             {
-              idle: t('Copia comando', 'Copy command'),
+              idle: label ? t('Copia testo', 'Copy text') : t('Copia comando', 'Copy command'),
               ok: t('Copiato', 'Copied'),
               failed: t('Copia non riuscita: seleziona il testo', 'Copy failed: select the text'),
             }[state]

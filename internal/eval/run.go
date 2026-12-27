@@ -23,15 +23,15 @@ type Provenance struct {
 }
 
 type Trial struct {
-	Variant       string    `json:"variant"`
-	Case          string    `json:"case"`
-	Category      string    `json:"category"`
-	Repeat        int       `json:"repeat"`
-	Passed        bool      `json:"passed"`
-	Critical      bool      `json:"critical"`
-	Error         string    `json:"error,omitempty"`
-	ErrorKind     ErrorKind `json:"error_kind,omitempty"`
-	Grades        []Verdict `json:"grades"`
+	Variant       string     `json:"variant"`
+	Case          string     `json:"case"`
+	Category      string     `json:"category"`
+	Repeat        int        `json:"repeat"`
+	Passed        bool       `json:"passed"`
+	Critical      bool       `json:"critical"`
+	Error         string     `json:"error,omitempty"`
+	ErrorKind     ErrorKind  `json:"error_kind,omitempty"`
+	Grades        []Verdict  `json:"grades"`
 	OutputHash    string     `json:"output_hash,omitempty"`
 	Output        any        `json:"output,omitempty"`
 	ToolCallCount int        `json:"tool_call_count,omitempty"`
@@ -98,7 +98,14 @@ type Options struct {
 	BackoffBase           time.Duration
 	BaselineHMACKey       []byte
 	RequireSignedBaseline bool
+	// FailOnRegression blocks a variant when any case that passed in the baseline now fails,
+	// even if another case got better and the score is the same.
+	FailOnRegression bool
 }
+
+// ReasonCaseGotWorse is the reason written by FailOnRegression.
+const ReasonCaseGotWorse = "casi peggiorati rispetto alla baseline"
+
 type job struct {
 	v Variant
 	c Case
@@ -418,6 +425,17 @@ dispatch:
 
 	if o.Baseline != nil {
 		rep.Diff = ComputeVariantDiffs(*o.Baseline, rep)
+		if o.FailOnRegression {
+			for _, d := range rep.Diff {
+				for i := range rep.Stats {
+					if rep.Stats[i].Variant == d.Variant && len(d.Regressions) > 0 {
+						rep.Stats[i].Passed = false
+						rep.Stats[i].Reasons = append(rep.Stats[i].Reasons, ReasonCaseGotWorse)
+						rep.GatePassed = false
+					}
+				}
+			}
+		}
 	}
 	rep.Provenance = buildProvenance(variants, rep.Trials, o.BatchResults != nil)
 
@@ -471,7 +489,7 @@ func buildProvenance(variants []Variant, trials []Trial, isBatch bool) *Provenan
 		}
 	}
 	p := &Provenance{
-		EvalCircuitVersion: "0.4.0",
+		EvalCircuitVersion: Version,
 		VCSRevision:        rev,
 		GoVersion:          runtime.Version(),
 		ExecutionMode:      mode,

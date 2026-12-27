@@ -1,5 +1,5 @@
-import { number, t } from '../i18n';
-import { buildHandoffCommand, needsTerminal, Report, Suite } from '../types';
+import { lang, number, t } from '../i18n';
+import { buildHandoffCommand, buildWorkflow, needsTerminal, Report, Suite } from '../types';
 import {
   criticalCases,
   describeVerdict,
@@ -18,6 +18,8 @@ import { addressParam } from '../browser';
 import { Cards, download, Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
 import { SuiteCommand } from './Command';
 
+const CI_GUIDE = 'https://github.com/emanueledenaro/EvalCircuit/blob/main/docs/ci.md';
+
 type Props = {
   suite: Suite;
   /** The suite that produced the report. Null when the report was imported. */
@@ -30,6 +32,8 @@ type Props = {
   onUndoApprove: () => void;
   onOpen: (file: File) => void;
   onDownload: () => void;
+  onSave: () => void;
+  onApproved: () => void;
   /** The person took the command that blocks releases. */
   onCommand: () => void;
 };
@@ -110,19 +114,95 @@ function Approval({ approved, onApprove, onUndo }: { approved: boolean; onApprov
 }
 
 export function ReportStep(props: Props) {
-  const { suite, source, report, approved, busy, onRun, onApprove, onUndoApprove, onOpen, onDownload, onCommand } =
-    props;
+  const {
+    suite,
+    source,
+    report,
+    approved,
+    busy,
+    onRun,
+    onApprove,
+    onUndoApprove,
+    onOpen,
+    onDownload,
+    onSave,
+    onApproved,
+    onCommand,
+  } = props;
   const inTerminal = needsTerminal(suite);
   const automatic = (
     <details className="panel more noprint" open={addressParam('comando') === 'ci'}>
       <summary>{t('Blocca i rilasci in automatico', 'Block releases automatically')}</summary>
       <p className="muted">
         {t(
-          "Usa questo comando nella tua CI per confrontare ogni modifica con il report approvato. Sostituisci le parti tra parentesi angolari. Le chiavi restano nelle variabili d'ambiente.",
-          'Use this command in your CI to compare every change with the approved report. Replace the parts in angle brackets. Keys stay in environment variables.',
+          'A ogni pull request GitHub ripete il test. Se una risposta giusta diventa sbagliata, il controllo diventa rosso e un commento dice quale.',
+          'GitHub runs the test again on every pull request. If a right answer becomes wrong, the check turns red and a comment says which one.',
         )}
       </p>
-      <SuiteCommand suite={suite} text={buildHandoffCommand(suite)} onCopied={onCommand} />
+      <div className="steps ci">
+        <ol>
+          <li>
+            <div>
+              <strong>{t('Metti due file nel progetto', 'Add two files to the project')}</strong>
+              <p className="muted">
+                {t('Il test, ', 'The test, ')}
+                <code>suite.json</code>
+                {t(', e il report approvato, ', ', and the approved report, ')}
+                <code>approved.json</code>.{!approved && ` ${t('Prima approva un report.', 'Approve a report first.')}`}
+              </p>
+            </div>
+            <div className="actions">
+              <button onClick={onSave}>
+                <Icon name="down" />
+                suite.json
+              </button>
+              <button disabled={!approved} onClick={onApproved}>
+                <Icon name="down" />
+                approved.json
+              </button>
+            </div>
+          </li>
+          <li>
+            <div>
+              <strong>{t('Crea il controllo', 'Create the check')}</strong>
+              <p className="muted">
+                {t('Copia questo testo in ', 'Copy this text into ')}
+                <code>.github/workflows/evalcircuit.yml</code>.
+              </p>
+            </div>
+            <SuiteCommand suite={suite} text={buildWorkflow(suite, lang())} label="file" onCopied={onCommand} />
+          </li>
+          <li>
+            <div>
+              <strong>{t('Prova con risposte nuove', 'Test new answers')}</strong>
+              <p className="muted">
+                {inTerminal
+                  ? t(
+                      'Il test chiama il modello a ogni pull request e spende al massimo 1 dollaro per volta. Salva le chiavi nei secret del progetto.',
+                      'The test calls the model on every pull request and spends at most 1 dollar each time. Keep the keys in the secrets of the project.',
+                    )
+                  : t(
+                      'Le risposte registrate non cambiano da sole: aggiorna suite.json a ogni modifica, oppure fai rispondere la tua app durante il controllo.',
+                      'Recorded answers do not change by themselves: update suite.json with every change, or let your app answer during the check.',
+                    )}{' '}
+                <a href={CI_GUIDE} target="_blank" rel="noreferrer">
+                  {t('Come si fa (in inglese)', 'How to do it')}
+                </a>
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+      <details className="inner">
+        <summary>{t('Non usi GitHub?', 'Not on GitHub?')}</summary>
+        <p className="muted">
+          {t(
+            'Questo comando funziona in ogni CI: dà errore quando il rilascio va bloccato. Sostituisci le parti tra parentesi angolari, se ce ne sono.',
+            'This command works in any CI: it fails when the release must be blocked. Replace the parts in angle brackets, if there are any.',
+          )}
+        </p>
+        <SuiteCommand suite={suite} text={buildHandoffCommand(suite)} onCopied={onCommand} />
+      </details>
     </details>
   );
   if (!report) {

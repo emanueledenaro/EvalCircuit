@@ -1562,6 +1562,15 @@ td small {
 .steps strong {
   font-size: 18px;
 }
+.steps.ci li {
+  padding-inline: 0;
+}
+.steps.ci li:last-child {
+  padding-bottom: 0;
+}
+details.inner > summary ~ * {
+  margin-top: 12px;
+}
 .command {
   display: flex;
   flex-direction: column;
@@ -2496,6 +2505,9 @@ dialog::backdrop {
   .steps .intro,
   .steps li {
     padding: 16px;
+  }
+  .steps.ci li {
+    padding-inline: 0;
   }
   .command pre {
     padding: 16px;

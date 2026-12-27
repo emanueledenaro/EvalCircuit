@@ -1,0 +1,89 @@
+name: EvalCircuit
+description: Blocks a pull request when an answer of your AI gets worse, and says which one.
+author: Emanuele Denaro
+branding:
+  icon: shield
+  color: yellow
+inputs:
+  config:
+    description: The test file, such as suite.json.
+    required: true
+  baseline:
+    description: The approved report. Leave it out to check only the requirements.
+    default: ''
+  variant:
+    description: The variant to test. Empty tests all of them.
+    default: ''
+  split:
+    description: 'The group of cases: holdout, dev, all or live.'
+    default: holdout
+  fail-on-regression:
+    description: Block when any case that was right is now wrong, even if the score is the same. It needs a baseline.
+    default: 'true'
+  args:
+    description: More options of "evalcircuit run", one per line, such as --allow-network.
+    default: ''
+  language:
+    description: 'Language of the comment: en or it.'
+    default: en
+  comment:
+    description: Write the result in the pull request. It needs the permission pull-requests, write.
+    default: 'true'
+  report:
+    description: Where to save the report.
+    default: evalcircuit-report.json
+  version:
+    description: Version of EvalCircuit to download.
+    default: v0.5.0
+  binary:
+    description: Path of an evalcircuit program you already have. Nothing is downloaded.
+    default: ''
+  token:
+    description: Token used to download the program and to write the comment.
+    default: ${{ github.token }}
+outputs:
+  result:
+    description: passed, blocked or error.
+    value: ${{ steps.run.outputs.result }}
+  report:
+    description: Path of the report.
+    value: ${{ inputs.report }}
+runs:
+  using: composite
+  steps:
+    # Inputs always travel as environment variables: written inside a script they could run as commands.
+    - id: install
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/ci/install.sh"
+      env:
+        EC_VERSION: ${{ inputs.version }}
+        EC_BINARY: ${{ inputs.binary }}
+        EC_OS: ${{ runner.os }}
+        EC_ARCH: ${{ runner.arch }}
+        GH_TOKEN: ${{ inputs.token }}
+    - id: run
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/ci/run.sh"
+      env:
+        EC_PROGRAM: ${{ steps.install.outputs.program }}
+        EC_CONFIG: ${{ inputs.config }}
+        EC_BASELINE: ${{ inputs.baseline }}
+        EC_VARIANT: ${{ inputs.variant }}
+        EC_SPLIT: ${{ inputs.split }}
+        EC_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        EC_ARGS: ${{ inputs.args }}
+        EC_LANGUAGE: ${{ inputs.language }}
+        EC_REPORT: ${{ inputs.report }}
+    - if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/ci/comment.sh"
+      env:
+        EC_SUMMARY: ${{ steps.run.outputs.summary }}
+        EC_CONFIG: ${{ inputs.config }}
+        EC_PULL_REQUEST: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ inputs.token }}
+    # Last, so the comment is there when the check turns red.
+    - shell: bash
+      run: exit "$EC_CODE"
+      env:
+        EC_CODE: ${{ steps.run.outputs.code }}
