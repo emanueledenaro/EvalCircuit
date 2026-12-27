@@ -39,3 +39,144 @@
   --sc-fail-soft: #fcebe7;
   --sc-fail-fill: #a92c1b;
 }
+
+/* Scroll map: the page's scrollbar, with what is on the page drawn on it. */
+.sc-mapped {
+  scrollbar-width: none;
+}
+.sc-mapped::-webkit-scrollbar {
+  display: none;
+}
+.sc-map,
+.sc-map * {
+  box-sizing: border-box;
+  corner-shape: bevel;
+}
+.sc-map {
+  position: fixed;
+  z-index: 4;
+  top: 4px;
+  right: 2px;
+  bottom: 4px;
+  width: 16px;
+  touch-action: none;
+  user-select: none;
+}
+.sc-map[hidden] {
+  display: none;
+}
+.sc-map::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 8px;
+  border-radius: 4px;
+  background: var(--sc-track);
+  opacity: 0;
+  transition:
+    width 0.16s,
+    opacity 0.16s;
+}
+.sc-map .thumb {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  border-radius: 4px;
+  /* The sweep of the series, standing up: it fills a tall bar from the top. */
+  background: linear-gradient(150deg, var(--sc-brand) 50%, transparent 50.1%) 0 100% / 100% 260% no-repeat
+    var(--sc-edge);
+  transition:
+    width 0.16s,
+    background-position 0.26s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.sc-map:hover::before,
+.sc-map.dragging::before {
+  width: 16px;
+  opacity: 1;
+}
+.sc-map:hover .thumb,
+.sc-map.dragging .thumb {
+  width: 16px;
+  border-radius: 6px;
+  background-color: var(--sc-ink);
+}
+.sc-map.dragging .thumb {
+  background-position: 0 0;
+}
+.sc-map i {
+  position: absolute;
+  right: 0;
+  width: 8px;
+  height: 2px;
+  background: var(--sc-muted);
+  pointer-events: none;
+  transition: width 0.16s;
+}
+.sc-map:hover i,
+.sc-map.dragging i {
+  width: 16px;
+}
+.sc-map i.here,
+.sc-map i.fail {
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  margin-top: -3px;
+  border: 1px solid var(--sc-ink);
+  border-radius: 50%;
+  background: var(--sc-brand);
+}
+.sc-map i.fail {
+  border-color: var(--sc-surface);
+  background: var(--sc-fail);
+}
+.sc-map:hover i.here,
+.sc-map:hover i.fail,
+.sc-map.dragging i.here,
+.sc-map.dragging i.fail {
+  right: 3px;
+  width: 10px;
+  height: 10px;
+  margin-top: -4px;
+}
+.sc-map .tip {
+  position: absolute;
+  right: 24px;
+  width: max-content;
+  max-width: 280px;
+  padding: 6px 12px;
+  overflow: hidden;
+  border-radius: var(--sc-cut);
+  background: var(--sc-ink);
+  color: var(--sc-on-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+.sc-map .tip.fail {
+  background: var(--sc-fail-fill);
+  color: var(--sc-on-shell);
+}
+/* Boxes that scroll inside the page keep the system's bar, thin and in the same colours. */
+.sc-thin,
+.sc-options {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sc-edge) transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-map,
+  .sc-map *,
+  .sc-map::before {
+    transition: none !important;
+  }
+}
+@media print {
+  .sc-map {
+    display: none;
+  }
+}

@@ -313,6 +313,14 @@ button:disabled {
   grid-template-columns: 248px minmax(0, 1fr);
   min-height: 100vh;
 }
+aside,
+.options,
+.found,
+textarea,
+.tablewrap {
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
 aside {
   position: sticky;
   top: 0;

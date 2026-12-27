@@ -451,3 +451,32 @@ test('the action of a message is at its far right', async ({ page }) => {
   const action = (await page.locator('.notice .file').boundingBox())!;
   expect(message.x + message.width - (action.x + action.width)).toBeLessThan(24);
 });
+
+test('the scroll map marks sections and critical mistakes, and a click goes there', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await button(page, 'Esegui test').click();
+  await expect(page.locator('.verdict')).toBeVisible();
+  const map = page.locator('.sc-map');
+  await expect(map.locator('i.fail')).toHaveCount(2);
+  const mark = (await map.locator('i.fail').first().boundingBox())!;
+  await page.mouse.move(mark.x + 4, mark.y + 4);
+  await expect(map.locator('.tip')).toHaveText('SKU K-2, quantità non indicata');
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.locator('.mistake').first()).toBeInViewport({ ratio: 1 });
+
+  // Dragging the thumb to the bottom reaches the end of the page.
+  const thumb = (await map.locator('.thumb').boundingBox())!;
+  await page.mouse.move(thumb.x + 4, thumb.y + thumb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x + 4, 900, { steps: 5 });
+  await page.mouse.up();
+  const left = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  expect(left).toBeLessThan(2);
+
+  // A page that fits has no map.
+  await page.setViewportSize({ width: 1280, height: 4000 });
+  await expect(map).toBeHidden();
+});

@@ -9,6 +9,7 @@ import { caseQuestion, casesIn, plural, Run, splitLabel } from './results';
 import { downloadJSON, FileButton, Icon, IconName, LanguagePicker, Message, Owl } from './ui';
 import { Overview } from './Overview';
 import { Review } from './Review';
+import { ScrollMap, ScrollMark } from './ScrollMap';
 import { Entry, Palette, SHORTCUT } from './Palette';
 import {
   addressParam,
@@ -38,6 +39,13 @@ export type PageID = (typeof PAGES)[number]['id'];
 const GROUPS = [
   { from: 0, to: 4, label: () => t('Prepara il test', 'Set up the test') },
   { from: 4, to: 7, label: () => t('Leggi il risultato', 'Read the result') },
+];
+
+/** What a person looks for in a long page: its parts, what is open and the critical mistakes. */
+const MARKS: ScrollMark[] = [
+  { selector: 'main h2, main h3.muted', kind: 'section' },
+  { selector: 'main .line[open] > summary', kind: 'here', name: (e) => e.querySelector('.question')?.textContent || '' },
+  { selector: 'main .mistake:has(.critical)', kind: 'fail', name: (e) => e.querySelector('h3')?.textContent || '' },
 ];
 
 type Notice = { kind: 'ok' | 'error'; title?: string; text: string; action?: { label: string; run: () => void } };
@@ -621,6 +629,7 @@ function App() {
       <a className="skip" href="#contenuto" onClick={(e) => (e.preventDefault(), main.current?.focus())}>
         {t('Vai al contenuto', 'Skip to content')}
       </a>
+      <ScrollMap marks={MARKS} />
       {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
       <aside className={menuOpen ? 'open' : undefined}>
         <div className="brand">
