@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { buildHandoffCommand, detectDatasetWarnings, EvalCase, Suite, unsafeInTerminal } from './types';
+import { version } from '../package.json';
+import {
+  ACTION,
+  buildHandoffCommand,
+  buildWorkflow,
+  detectDatasetWarnings,
+  EvalCase,
+  Suite,
+  unsafeInTerminal,
+} from './types';
 
 function makeBaseSuite(overrides: Partial<Suite> = {}): Suite {
   return {
@@ -170,4 +179,22 @@ describe('unsafeInTerminal', () => {
     expect(unsafeInTerminal(suite({ endpoint: 'http://[::1]:8080/' }))).toBeNull();
     expect(unsafeInTerminal(suite({}))).toBeNull();
   });
+});
+
+describe('blocking releases', () => {
+  it('asks recorded answers for no keys, no signature and no budget', () => {
+    const suite = makeBaseSuite();
+    expect(buildHandoffCommand(suite)).not.toMatch(/network|sign|budget|</);
+    expect(buildWorkflow(suite, 'it')).not.toMatch(/secrets|args/);
+  });
+  it('gives a live suite its secret, without writing the key', () => {
+    const text = buildWorkflow(
+      makeBaseSuite({ variants: [{ id: 'v', provider: 'anthropic', model: 'm', max_tokens: 9, key_env: 'K' }] }),
+      'en',
+    );
+    expect(text).toContain('      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}');
+    expect(text).toContain('            --bind-key=K@api.anthropic.com=ANTHROPIC_API_KEY');
+    expect(text).toContain('            --max-budget-usd=1.00');
+  });
+  it('points to the version of this panel', () => expect(ACTION).toBe(`emanueledenaro/EvalCircuit@v${version}`));
 });

@@ -11,7 +11,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /evalcircuit ./cmd/evalcircuit
+COPY ui/*.go ui/
+COPY --from=ui /app/ui/dist ui/dist
+RUN CGO_ENABLED=0 go build -tags embedui -buildvcs=false -trimpath -o /evalcircuit ./cmd/evalcircuit
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates && adduser -D -u 10001 eval

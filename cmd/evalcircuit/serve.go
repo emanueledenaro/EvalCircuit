@@ -6,6 +6,7 @@ import (
 	"errors"
 	"evalcircuit/internal/audit"
 	"evalcircuit/internal/eval"
+	"evalcircuit/ui"
 	"fmt"
 	"io/fs"
 	"net"
@@ -167,6 +168,14 @@ func (n noDirListingFS) Open(name string) (http.File, error) {
 	return f, nil
 }
 
+// dashboardFiles is the folder asked for, or the dashboard inside the program when none is.
+func dashboardFiles(dir string) http.FileSystem {
+	if dir == "" && ui.Files != nil {
+		return http.FS(ui.Files)
+	}
+	return http.Dir(dir)
+}
+
 // anonymousAudit records refused callers without letting them fill the disk:
 // past the limit they are counted, and the count goes in the next entry.
 type anonymousAudit struct {
@@ -227,7 +236,7 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	mux.Handle("/", http.FileServer(noDirListingFS{root: http.Dir(cfg.UIDir)}))
+	mux.Handle("/", http.FileServer(noDirListingFS{root: dashboardFiles(cfg.UIDir)}))
 
 	mux.HandleFunc("/api/audit/verify", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

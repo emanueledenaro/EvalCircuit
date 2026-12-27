@@ -174,7 +174,7 @@ func BuildServer(cfg Config) (*mcp.Server, error) {
 		return nil, err
 	}
 	server := mcp.NewServer(
-		&mcp.Implementation{Name: "evalcircuit", Version: "0.4.0"},
+		&mcp.Implementation{Name: "evalcircuit", Version: eval.Version},
 		&mcp.ServerOptions{Instructions: serverInstructions},
 	)
 	addSetupTools(server, dir)

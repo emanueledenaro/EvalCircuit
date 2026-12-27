@@ -109,6 +109,10 @@ function plainReason(reason: string): string {
         'È peggiorata rispetto al report approvato.',
         'It got worse than the approved report.',
       ),
+      'casi peggiorati rispetto alla baseline': t(
+        'Un caso prima giusto adesso è sbagliato.',
+        'A case that was right is now wrong.',
+      ),
       'variante assente nella baseline': t(
         'Non è presente nel report approvato.',
         'It is missing from the approved report.',

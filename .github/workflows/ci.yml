@@ -22,6 +22,25 @@ jobs:
       - run: ./evalcircuit run --config examples/agent_rag.json --split holdout --variant agent_safe --audit-log ci-audit.jsonl --out agent_safe.json
       - run: ./evalcircuit audit-verify --audit-log ci-audit.jsonl
       - run: go test -tags=e2e -race ./e2e/...
+      # The action has to pass a good version and stop a worse one.
+      - uses: ./
+        with:
+          binary: ./evalcircuit
+          config: examples/orders.json
+          variant: candidate
+          comment: 'false'
+      - id: worse
+        continue-on-error: true
+        uses: ./
+        with:
+          binary: ./evalcircuit
+          config: examples/orders.json
+          variant: baseline
+          comment: 'false'
+      - run: test "$OUTCOME $RESULT" = "failure blocked"
+        env:
+          OUTCOME: ${{ steps.worse.outcome }}
+          RESULT: ${{ steps.worse.outputs.result }}
   ui-verify:
     runs-on: ubuntu-latest
     defaults:
@@ -54,6 +73,7 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
+      - run: scripts/build-release.sh "v$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/eval/version.go)" dist
       - run: npx playwright install --with-deps chromium
         working-directory: ui
       - run: npm run test:browser

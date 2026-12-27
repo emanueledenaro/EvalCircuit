@@ -11,3 +11,4 @@ candidate.json
 approved.json
 /ui/test-results/
 /ui/playwright-report/
+/dist/

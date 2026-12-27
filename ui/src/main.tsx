@@ -728,6 +728,8 @@ function App() {
         onApprove={approve}
         onUndoApprove={undoApprove}
         onCommand={() => mark('ci')}
+        onSave={saveSuite}
+        onApproved={() => baseline && downloadJSON('approved.json', baseline.report)}
         onOpen={(f) => openReport(f, 'report')}
         onDownload={() => report && downloadJSON(`${reportName(report)}.json`, report)}
       />

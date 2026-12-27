@@ -56,8 +56,8 @@ results and can compare them with a previous run.
 
 ## Status
 
-Version 0.4.0 includes a command line program, a local web interface and
-an MCP server. See the [list of releases](https://github.com/emanueledenaro/EvalCircuit/releases).
+Version 0.5.0 includes a command line program, a local web interface, an
+MCP server and a GitHub Action. See the [list of releases](https://github.com/emanueledenaro/EvalCircuit/releases).
 The CLI can use saved responses, Anthropic, OpenAI-compatible chat endpoints
 or an HTTP service of your own. The web interface works
 offline, and so does the MCP server unless you allow it some models.
@@ -69,8 +69,21 @@ you might use in production.
 
 ## Getting started
 
-You need Go 1.26.12 or later. Node.js is only needed to build the web
-interface. Neither example below needs an API key.
+Neither example below needs an API key. The
+[latest release](https://github.com/emanueledenaro/EvalCircuit/releases/latest)
+has a ready program for macOS, Linux and Windows, with the web interface
+inside. On a Mac with an Apple chip:
+
+```sh
+curl -fsSL https://github.com/emanueledenaro/EvalCircuit/releases/latest/download/evalcircuit_darwin_arm64.tar.gz | tar -xz
+./evalcircuit serve
+```
+
+Use `darwin_amd64` for an Intel Mac, `linux_amd64` or `linux_arm64` for
+Linux. On Windows, open the `.zip`.
+
+To build it yourself you need Go 1.26.12 or later. Node.js is only needed
+for the web interface.
 
 ```sh
 git clone https://github.com/emanueledenaro/EvalCircuit.git
@@ -137,7 +150,8 @@ need to check the application to find out what actually happened.
 
 ## The web interface
 
-With Node.js 22 and npm installed, run the following from the repository root:
+A downloaded program needs only `./evalcircuit serve`. From source, with
+Node.js 22 and npm installed, run the following from the repository root:
 
 ```sh
 (cd ui && npm ci && npm run build)
@@ -229,6 +243,21 @@ An `unknown` verdict counts as a disagreement in overall agreement.
 It is excluded from the binary confusion matrix. Decide in advance how
 to distinguish an evasive answer from a question the documents cannot
 resolve.
+
+## Blocking a worse version in CI
+
+On GitHub, this step checks every pull request, writes the result in it
+and turns red when a right answer becomes wrong:
+
+```yaml
+- uses: emanueledenaro/EvalCircuit@v0.5.0
+  with:
+    config: suite.json
+    baseline: approved.json
+```
+
+The [CI guide](docs/ci.md) has the whole file, the options and the
+command for any other CI.
 
 ## Running in production
 

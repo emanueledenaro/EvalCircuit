@@ -9,11 +9,13 @@ import (
 	"evalcircuit/internal/netsec"
 	"evalcircuit/internal/store"
 	"evalcircuit/internal/telemetry"
+	"evalcircuit/ui"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -59,7 +61,7 @@ func main() { os.Exit(execute(os.Args[1:])) }
 
 func execute(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: evalcircuit validate | check-dataset | run | serve | batch | calibrate | history | drift | audit-verify | mcp")
+		fmt.Fprintln(os.Stderr, "usage: evalcircuit validate | check-dataset | run | serve | batch | calibrate | history | drift | audit-verify | mcp | version")
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -84,6 +86,9 @@ func execute(args []string) int {
 		return cmdAuditVerify(args[1:])
 	case "mcp":
 		return cmdMCP(ctx, args[1:])
+	case "version", "--version":
+		fmt.Println("evalcircuit " + eval.Version)
+		return 0
 	case "serve":
 		return cmdServe(ctx, args[1:])
 	default:
@@ -280,9 +285,28 @@ func cmdRun(ctx context.Context, args []string) int {
 	otelOut := fs.String("otel-out", "", "optional path to write redacted OpenTelemetry OTLP/JSON spans and metrics")
 	auditLogPath := fs.String("audit-log", "", "optional path to tamper-evident JSONL audit log")
 
+	failOnRegression := fs.Bool("fail-on-regression", false, "with --baseline, block when any case that was right is now wrong, even if the score is the same")
+	summaryPath := fs.String("summary", "", "optional path to write the result as Markdown, for a pull request")
+	summaryLang := fs.String("summary-lang", "en", "language of the summary: en, it")
+
 	network := addNetworkFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+	if !slices.Contains(eval.SummaryLanguages, *summaryLang) {
+		return failCLI(fmt.Errorf("--summary-lang must be en or it"))
+	}
+	// A pull request has to say why there is no result, not only that there is none.
+	failRun := func(err error) int {
+		if *summaryPath != "" {
+			if writeErr := os.WriteFile(*summaryPath, []byte(eval.SummaryOfError(err, *summaryLang)), 0600); writeErr != nil {
+				fmt.Fprintln(os.Stderr, writeErr)
+			}
+		}
+		return failCLI(err)
+	}
+	if *failOnRegression && *baseline == "" {
+		return failRun(fmt.Errorf("--fail-on-regression needs --baseline"))
 	}
 
 	var auditLogger *audit.Logger
@@ -290,36 +314,36 @@ func cmdRun(ctx context.Context, args []string) int {
 		var err error
 		auditLogger, err = audit.Open(*auditLogPath)
 		if err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 
 	if *maxRetries < 0 || *maxRetries > 10 {
-		return failCLI(fmt.Errorf("--max-retries must be between 0 and 10"))
+		return failRun(fmt.Errorf("--max-retries must be between 0 and 10"))
 	}
 
 	s, err := loadValidatedSuite(*config)
 	if err != nil {
-		return failCLI(err)
+		return failRun(err)
 	}
 
 	effectiveRequireSigned := *requireSigned
 	if *requireReal {
 		if *batchResults != "" {
-			return failCLI(fmt.Errorf("batch import cannot certify provenance; use a real-time release gate"))
+			return failRun(fmt.Errorf("batch import cannot certify provenance; use a real-time release gate"))
 		}
 		if *network.insecureLocal {
-			return failCLI(fmt.Errorf("--allow-insecure-http-loopback is not allowed with --require-real"))
+			return failRun(fmt.Errorf("--allow-insecure-http-loopback is not allowed with --require-real"))
 		}
 		if *split != "holdout" || !*allow || *variant == "" || *baseline == "" {
-			return failCLI(fmt.Errorf("release gate requires --split holdout, --allow-network, --variant, and --baseline"))
+			return failRun(fmt.Errorf("release gate requires --split holdout, --allow-network, --variant, and --baseline"))
 		}
 		if !*allowUnsignedBaseline {
 			effectiveRequireSigned = true
 		}
 		for _, v := range s.Variants {
 			if v.ID == *variant && v.Provider == "replay" {
-				return failCLI(fmt.Errorf("replay variant is not allowed for release gate"))
+				return failRun(fmt.Errorf("replay variant is not allowed for release gate"))
 			}
 		}
 	}
@@ -333,12 +357,13 @@ func cmdRun(ctx context.Context, args []string) int {
 		Seed:                  *seed,
 		MaxRetries:            *maxRetries,
 		RequireSignedBaseline: effectiveRequireSigned,
+		FailOnRegression:      *failOnRegression,
 	}
 
 	if *maxBudget != "" {
 		b, err := strconv.ParseFloat(*maxBudget, 64)
 		if err != nil {
-			return failCLI(fmt.Errorf("invalid --max-budget-usd: %w", err))
+			return failRun(fmt.Errorf("invalid --max-budget-usd: %w", err))
 		}
 		opt.MaxBudgetUSD = &b
 	}
@@ -346,7 +371,7 @@ func cmdRun(ctx context.Context, args []string) int {
 	if *allow {
 		policy, credentials, err := network.build()
 		if err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 		opt.NetworkPolicy = policy
 		opt.Credentials = credentials
@@ -355,34 +380,34 @@ func cmdRun(ctx context.Context, args []string) int {
 	if *batchResults != "" {
 		f, err := os.Open(*batchResults)
 		if err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 		opt.BatchResults, err = eval.ImportBatchResults(f, s)
 		f.Close()
 		if err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 
 	if *baseline != "" {
 		opt.Baseline = &eval.Report{}
 		if err := readJSONFile(*baseline, opt.Baseline); err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 	if *baselineKeyEnv != "" {
 		val := os.Getenv(*baselineKeyEnv)
 		if val == "" {
-			return failCLI(fmt.Errorf("baseline signing key env var %s is empty or unset", *baselineKeyEnv))
+			return failRun(fmt.Errorf("baseline signing key env var %s is empty or unset", *baselineKeyEnv))
 		}
 		opt.BaselineHMACKey = []byte(val)
 	} else if effectiveRequireSigned {
-		return failCLI(fmt.Errorf("signed baseline verification requires --baseline-key-env (or explicit --allow-unsigned-baseline)"))
+		return failRun(fmt.Errorf("signed baseline verification requires --baseline-key-env (or explicit --allow-unsigned-baseline)"))
 	}
 
 	if *reviews != "" {
 		if err := readJSONFile(*reviews, &opt.Reviews); err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 
@@ -397,36 +422,41 @@ func cmdRun(ctx context.Context, args []string) int {
 				Details:  map[string]any{"split": *split, "variant": *variant, "error_kind": string(eval.ErrorKindOf(err))},
 			})
 		}
-		return failCLI(err)
+		return failRun(err)
 	}
 
 	if *signKeyEnv != "" {
 		val := os.Getenv(*signKeyEnv)
 		if val == "" {
-			return failCLI(fmt.Errorf("report signing key env var %s is empty or unset", *signKeyEnv))
+			return failRun(fmt.Errorf("report signing key env var %s is empty or unset", *signKeyEnv))
 		}
 		sig, err := eval.SignReport(report, []byte(val))
 		if err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 		report.Signature = sig
 	}
 
 	if err := writeJSONFile(*out, report); err != nil {
-		return failCLI(err)
+		return failRun(err)
+	}
+	if *summaryPath != "" {
+		if err := os.WriteFile(*summaryPath, []byte(eval.Summary(report, *summaryLang)), 0600); err != nil {
+			return failRun(err)
+		}
 	}
 	if *storeDir != "" {
 		st, err := store.Open(*storeDir)
 		if err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 		if _, err := st.SaveRun(s, report); err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 	if *otelOut != "" {
 		if err := telemetry.WriteOTLPJSON(*otelOut, report); err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 	if report.BudgetLimitUSD != nil && !report.BudgetGuaranteed && report.BudgetGuaranteeNote != "" {
@@ -463,7 +493,7 @@ func cmdRun(ctx context.Context, args []string) int {
 				"exit_code":    exitCode,
 			},
 		}); err != nil {
-			return failCLI(err)
+			return failRun(err)
 		}
 	}
 	return exitCode
@@ -502,7 +532,7 @@ func cmdAuditVerify(args []string) int {
 func cmdServe(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:8080", "address to bind (host:port)")
-	dir := fs.String("ui", "ui/dist", "built dashboard directory")
+	dir := fs.String("ui", "", "built dashboard directory; by default the one inside the program, or ui/dist")
 	authTokenEnv := fs.String("auth-token-env", "", "env var containing Bearer token required for API requests")
 	rbacConfig := fs.String("rbac-config", "", "optional JSON path declaring RBAC principals (id, role, token_env)")
 	auditLogPath := fs.String("audit-log", "", "optional path to tamper-evident JSONL audit log")
@@ -515,6 +545,9 @@ func cmdServe(ctx context.Context, args []string) int {
 		return 1
 	}
 
+	if *dir == "" && ui.Files == nil {
+		*dir = "ui/dist"
+	}
 	cfg, err := buildServeConfigWithOptions(serveOptions{
 		Listen:         *listen,
 		UIDir:          *dir,
