@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"evalcircuit/internal/audit"
 	"evalcircuit/internal/eval"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 const (
 	maxParallelRuns      = 4
+	maxRunBytes          = 4 << 20
 	maxRunTime           = 50 * time.Second // Less than the write timeout, so the caller gets an answer.
 	anonymousLogsPerMin  = 60
 	minBearerTokenLength = 16
@@ -263,6 +265,35 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		_ = json.NewEncoder(w).Encode(res)
 	})
 
+	// Tells the panel who it is talking as. It asks for nothing and reveals nothing without a valid token.
+	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var session struct {
+			Access string `json:"access"`
+			Role   Role   `json:"role,omitempty"`
+			CanRun bool   `json:"can_run"`
+		}
+		switch header := r.Header.Get("Authorization"); {
+		case !authz.Enabled():
+			session.Access, session.CanRun = "open", true
+		case header == "":
+			session.Access = "token"
+		default:
+			principal, ok := authz.Authenticate(header)
+			if !ok {
+				anonymous.deny("api.session", "unauthorized")
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			session.Access, session.Role, session.CanRun = "token", principal.Role, principal.Role.CanRun()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(session)
+	})
+
 	mux.HandleFunc("/api/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -296,13 +327,18 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 			http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, maxRunBytes)
 		var arg struct {
 			Suite    eval.Suite   `json:"suite"`
 			Split    string       `json:"split"`
 			Baseline *eval.Report `json:"baseline,omitempty"`
 		}
 		if err := eval.Decode(r.Body, &arg); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "test larger than 4 MB; use the CLI", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}

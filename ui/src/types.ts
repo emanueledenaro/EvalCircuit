@@ -171,6 +171,7 @@ export type Report = {
   version?: number;
   suite: string;
   split: string;
+  timestamp?: string;
   floor: number;
   gate_passed: boolean;
   failure_kind?: string;

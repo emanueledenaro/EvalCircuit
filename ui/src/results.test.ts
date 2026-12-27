@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { outputHash, buildLabels } from './reviews';
-import { casesNeeded, changedCases, describeVerdict } from './results';
+import { casesNeeded, changedCases, describeVerdict, reportCSV, reportName } from './results';
+import { pack, unpack } from './saved';
+import { score } from './search';
 import { Report, Stat, Suite, Trial } from './types';
 
 const stat = (patch: Partial<Stat>): Stat => ({
@@ -131,4 +133,51 @@ describe('labels for calibrate', () => {
     );
     expect(out).toEqual({ labels: { 'v/a/0/g': { hash, verdict: 'correct' } }, unreviewed: 0, changed: 1 });
   });
+});
+
+describe('search', () => {
+  it('forgives accents and typos, but wants every word', () => {
+    expect(score('quantita', 'SKU K-2, quantità non indicata')).toBeGreaterThan(0);
+    expect(score('aqcuisto', 'Acquisto C50')).toBeGreaterThan(0);
+    expect(score('acquisto B44', 'Acquisto C50')).toBe(0);
+    expect(score('xyz', 'Acquisto C50')).toBe(0);
+  });
+  it('puts an exact start before a typo', () => {
+    expect(score('caso', 'caso-1')).toBeGreaterThan(score('csao', 'caso-1'));
+  });
+});
+
+describe('CSV', () => {
+  it('quotes text and never lets an answer run as a formula', () => {
+    const csv = reportCSV(
+      report({ trials: [trial({ output: '=HYPERLINK("http://x")' }), trial({ case: 'b,"c"', output: '-2' })] }),
+    );
+    const lines = csv.trim().split('\r\n');
+    expect(lines[1]).toContain(`"'=HYPERLINK(""http://x"")"`);
+    expect(lines[2]).toContain('"b,""c"""');
+    expect(lines[2]).toContain("'-2");
+  });
+});
+
+it('names a report after its test and day, whatever the test is called', () => {
+  const named = (suite: string, timestamp?: string) => reportName({ suite, timestamp } as Report);
+  expect(named('Ordini PDF: perché?', '2026-12-27T10:00:00')).toBe('report-ordini-pdf-perche-2026-12-27');
+  expect(named('../../etc', undefined)).toBe('report-etc');
+  expect(named('测试', 'x')).toBe('report');
+});
+
+it('results saved next to the draft come back whole', () => {
+  const draft = { name: 'ora' } as Suite;
+  const older = { name: 'prima' } as Suite;
+  const report = { stats: [], trials: [] } as unknown as Report;
+  for (const results of [
+    { report, source: draft, baseline: { report, suite: draft } },
+    { report: null, source: null, baseline: { report, suite: older } },
+    { report, source: null, baseline: null },
+  ]) {
+    const back = unpack(JSON.parse(JSON.stringify(pack(results, draft))), draft);
+    expect(back).toEqual(results);
+    // The panel tells an approved report by identity.
+    if (results.baseline?.report === results.report) expect(back.baseline!.report).toBe(back.report);
+  }
 });

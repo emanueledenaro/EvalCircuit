@@ -2,7 +2,8 @@ import { ReactNode } from 'react';
 import { number, t } from '../i18n';
 import { Report, VariantDiff } from '../types';
 import { Change, changedCases, percent, plural, Run, splitLabel } from '../results';
-import { Empty, FileButton, Owl } from '../ui';
+import { Cards, Empty, FileButton, Owl } from '../ui';
+import { Session } from '../server';
 
 type Props = {
   baseline: Run | null;
@@ -10,6 +11,7 @@ type Props = {
   busy: boolean;
   onRun: () => void;
   authToken: string;
+  session: Session | 'refused' | null;
   inTerminal: boolean;
   runControls: ReactNode;
   onToken: (token: string) => void;
@@ -226,9 +228,7 @@ function Result({ run, baseline, busy, onRun, onClear, inTerminal }: Props & { r
           <div className="head">
             <h2>{t('Peggiorati', 'Worse')}</h2>
           </div>
-          {worse.map((c) => (
-            <ChangeCard key={`${c.variant}/${c.id}`} item={c} worse />
-          ))}
+          <Cards items={worse}>{(c) => <ChangeCard key={`${c.variant}/${c.id}`} item={c} worse />}</Cards>
         </section>
       )}
       {better.length > 0 && (
@@ -236,17 +236,30 @@ function Result({ run, baseline, busy, onRun, onClear, inTerminal }: Props & { r
           <div className="head">
             <h2>{t('Migliorati', 'Better')}</h2>
           </div>
-          {better.map((c) => (
-            <ChangeCard key={`${c.variant}/${c.id}`} item={c} worse={false} />
-          ))}
+          <Cards items={better}>{(c) => <ChangeCard key={`${c.variant}/${c.id}`} item={c} worse={false} />}</Cards>
         </section>
       )}
     </>
   );
 }
 
+/** What the token in use can do, in words. */
+export function accessLine(session: Session | 'refused' | null): string {
+  if (session === 'refused') return t('Il server non riconosce questo token.', 'The server does not know this token.');
+  if (!session?.role) return '';
+  return {
+    viewer: t(
+      'Il tuo ruolo è viewer: puoi leggere, ma non eseguire i test.',
+      'Your role is viewer: you can read, but not run tests.',
+    ),
+    runner: t('Il tuo ruolo è runner: puoi eseguire i test.', 'Your role is runner: you can run tests.'),
+    admin: t('Il tuo ruolo è admin: puoi fare tutto.', 'Your role is admin: you can do everything.'),
+  }[session.role];
+}
+
 export function CompareStep(props: Props) {
-  const { baseline, run, authToken, inTerminal, runControls, onToken, onBaseline, onClear } = props;
+  const { baseline, run, authToken, session, inTerminal, runControls, onToken, onBaseline, onClear } = props;
+  const protectedServer = session === 'refused' || session?.access === 'token';
   const compared = run !== null && Boolean(run.report.diff?.length) && run.report !== baseline?.report;
   if (compared) return <Result {...props} run={run} />;
 
@@ -266,8 +279,11 @@ export function CompareStep(props: Props) {
       {baseline ? (
         <>
           <section className="panel">
-            <h2>{t('Report approvato', 'Approved report')}</h2>
-            <div className="row">
+            <div className="head">
+              <h2>{t('Report approvato', 'Approved report')}</h2>
+              <button onClick={onClear}>{t('Togli', 'Remove')}</button>
+            </div>
+            <div>
               <p>
                 <strong>{baseline.report.suite}</strong>, {splitLabel(baseline.report.split)}
                 <br />
@@ -275,7 +291,6 @@ export function CompareStep(props: Props) {
                   {baseline.report.stats.map((s) => `${s.variant} ${percent(s.accuracy)}`).join(', ')}
                 </span>
               </p>
-              <button onClick={onClear}>{t('Togli', 'Remove')}</button>
             </div>
           </section>
           <section className="panel">
@@ -310,13 +325,20 @@ export function CompareStep(props: Props) {
           )}
         </Empty>
       )}
-      <details className="panel more" open={authToken !== ''}>
-        <summary>{t('Il server chiede un token di accesso?', 'Does the server ask for an access token?')}</summary>
+      <details className="panel more" open={authToken !== '' || protectedServer}>
+        <summary>
+          {protectedServer
+            ? t('Questo server chiede un token di accesso', 'This server asks for an access token')
+            : t('Il server chiede un token di accesso?', 'Does the server ask for an access token?')}
+        </summary>
         <label className="field narrow">
           Token
           <input type="password" autoComplete="off" value={authToken} onChange={(e) => onToken(e.target.value)} />
           <small>
             {t('Resta in memoria solo finché la pagina è aperta.', 'It is kept only while this page is open.')}
+          </small>
+          <small role="status" className={session === 'refused' ? 'fail' : undefined}>
+            {accessLine(session)}
           </small>
         </label>
       </details>

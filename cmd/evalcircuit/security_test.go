@@ -172,3 +172,36 @@ func TestOnlyAFewRunsTogether(t *testing.T) {
 		t.Fatalf("after the rush: %d", rec.Code)
 	}
 }
+
+func TestSessionTellsTheRoleOnlyToItsOwner(t *testing.T) {
+	ask := func(h http.Handler, header string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, "http://dash.test/api/session", nil)
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, strings.TrimSpace(rec.Body.String())
+	}
+	h, logPath := protectedDashboard(t)
+	if code, body := ask(h, ""); code != http.StatusOK || body != `{"access":"token","can_run":false}` {
+		t.Errorf("no token: %d %s", code, body)
+	}
+	if code, body := ask(h, "Bearer wrong-token-0123456789"); code != http.StatusUnauthorized || strings.Contains(body, "role") {
+		t.Errorf("wrong token: %d %s", code, body)
+	}
+	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "api.session") {
+		t.Error("a wrong token left no trace")
+	}
+	if code, body := ask(h, "Bearer "+testToken); code != http.StatusOK || !strings.Contains(body, `"can_run":true`) {
+		t.Errorf("right token: %d %s", code, body)
+	}
+}
+
+func TestLargeTestsSayTheyAreLarge(t *testing.T) {
+	h, _ := protectedDashboard(t)
+	rec := postRun(h, testToken, `{"suite":{"name":"`+strings.Repeat("a", maxRunBytes)+`"}}`)
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "4 MB") {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
+}

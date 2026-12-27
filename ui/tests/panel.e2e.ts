@@ -6,6 +6,8 @@ const test = base.extend<{ page: Page }>({
   page: async ({ page }, use) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    // The welcome has its own tests. Here the person has already seen it.
+    await page.addInitScript(() => localStorage.getItem('nuovo') || localStorage.setItem('evalcircuit-welcome', '1'));
     await use(page);
     expect(errors).toEqual([]);
   },
@@ -36,7 +38,7 @@ async function start(page: Page) {
 
 async function editCases(page: Page, change: (cases: any[]) => void) {
   await go(page, 'Casi di test');
-  await button(page, 'Modifica come JSON').click();
+  await button(page, 'Modifica JSON').click();
   const editor = page.getByLabel('Tutti i casi');
   const cases = JSON.parse(await editor.inputValue());
   change(cases);
@@ -360,6 +362,425 @@ test('nothing breaks between a small phone and a large screen', async ({ page })
       const line = page.locator('details.line').first();
       if (await line.count()) await line.locator('> summary').click();
       await check(kind + link);
+      if (link === 'Casi di test') {
+        await button(page, 'Seleziona più casi').click();
+        await check(`${kind}several cases`);
+        await button(page, 'Fine').click();
+      }
     }
   }
 });
+
+test('a number field moves by one step with buttons and arrow keys, inside its limits', async ({ page }) => {
+  await start(page);
+  await go(page, 'Requisiti');
+  const cost = page.getByLabel('Costo massimo (USD)');
+  await cost.fill('0,1');
+  const plus = page.locator('.number', { has: cost }).locator('button').last();
+  await plus.click();
+  await plus.click();
+  await expect(cost).toHaveValue('0,12');
+  await cost.press('ArrowDown');
+  await expect(cost).toHaveValue('0,11');
+
+  const drop = page.getByLabel('Calo massimo (punti percentuali)');
+  await expect(page.locator('.number', { has: drop }).locator('button').first()).toBeDisabled();
+  await drop.press('ArrowDown');
+  await expect(drop).toHaveValue('0');
+  await go(page, 'Panoramica');
+  await expect(page.locator('.needs')).toContainText('0,11');
+});
+
+test('names separated by commas can be typed one key at a time', async ({ page }) => {
+  const suite = JSON.parse(await readFile('public/example.json', 'utf8'));
+  suite.graders.push({ id: 'azioni', type: 'tool_calls', required_tools: [] });
+  await start(page);
+  await page.locator('aside input[type=file]').setInputFiles(json('tools.json', suite));
+  await go(page, 'Varianti e controlli');
+  await page.locator('details.line', { hasText: 'azioni' }).locator('summary').click();
+  const required = page.getByLabel('Azioni obbligatorie, separate da virgola');
+  await required.pressSequentially('cerca, invia');
+  await expect(required).toHaveValue('cerca, invia');
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Salva file' }).click(),
+  ]);
+  const saved = JSON.parse(await readFile(await file.path(), 'utf8'));
+  expect(saved.graders.at(-1).required_tools).toEqual(['cerca', 'invia']);
+});
+
+test('nothing moves for people who ask for less motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await button(page, 'Esegui test').click();
+  await expect(page.locator('.verdict')).toBeVisible();
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+});
+
+test('search finds a case in spite of a typo and opens it with the keyboard', async ({ page }) => {
+  await start(page);
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('combobox');
+  await expect(search).toBeFocused();
+  await search.fill('aqcuisto');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await search.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('details.line[open]')).toContainText('Acquisto C50');
+  // The address keeps the same case open after a reload.
+  expect(page.url()).toContain('caso=004');
+  await page.reload();
+  await expect(page.locator('details.line[open]')).toContainText('Acquisto C50');
+
+  await page.keyboard.press('Control+k');
+  await search.fill('xyzxyz');
+  await expect(page.getByText('Niente per "xyzxyz"')).toBeVisible();
+  await search.fill('esegui');
+  await search.press('Enter');
+  await expect(page.locator('.verdict')).toBeVisible();
+});
+
+test('changes survive a closed page, and the example can come back', async ({ page }) => {
+  await start(page);
+  await go(page, 'Requisiti');
+  await page.getByLabel('Risposte corrette, minimo (%)').fill('77');
+  await expect(page.getByText('Bozza salvata qui alle')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Hai ritrovato "Ordini PDF"')).toBeVisible();
+  await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('77');
+  await button(page, "Torna all'esempio").click();
+  await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('90');
+  await button(page, 'Annulla').click();
+  await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('77');
+});
+
+test('the action of a message is at its far right', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await start(page);
+  const message = (await page.locator('.notice').boundingBox())!;
+  const action = (await page.locator('.notice .file').boundingBox())!;
+  expect(message.x + message.width - (action.x + action.width)).toBeLessThan(24);
+});
+
+test('the scroll map marks sections and critical mistakes, and a click goes there', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await button(page, 'Esegui test').click();
+  await expect(page.locator('.verdict')).toBeVisible();
+  const map = page.locator('.sc-map');
+  await expect(map.locator('i.fail')).toHaveCount(2);
+  const mark = (await map.locator('i.fail').first().boundingBox())!;
+  await page.mouse.move(mark.x + 4, mark.y + 4);
+  await expect(map.locator('.tip')).toHaveText('SKU K-2, quantità non indicata');
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.locator('.mistake').first()).toBeInViewport({ ratio: 1 });
+
+  // Dragging the thumb to the bottom reaches the end of the page.
+  const thumb = (await map.locator('.thumb').boundingBox())!;
+  await page.mouse.move(thumb.x + 4, thumb.y + thumb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x + 4, 900, { steps: 5 });
+  await page.mouse.up();
+  const left = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  expect(left).toBeLessThan(2);
+
+  // A page that fits has no map.
+  await page.setViewportSize({ width: 1280, height: 4000 });
+  await expect(map).toBeHidden();
+});
+
+/** The first time someone opens the panel. */
+async function firstVisit(page: Page) {
+  await page.addInitScript(() => {
+    if (localStorage.getItem('nuovo')) return;
+    localStorage.setItem('nuovo', '1');
+    localStorage.removeItem('evalcircuit-welcome');
+  });
+  await page.goto('/');
+}
+
+test('the tour shows a release being blocked, then gives the work back', async ({ page }) => {
+  await firstVisit(page);
+  await expect(page.getByRole('heading', { name: 'Ti diamo il benvenuto in EvalCircuit' })).toBeVisible();
+  await button(page, 'Prova ora').click();
+  const card = page.getByRole('region', { name: 'Tour guidato' });
+  await expect(card).toContainText('1 di 4');
+  await button(page, 'Esegui test').click();
+  await expect(card).toContainText('2 di 4');
+  await button(page, 'Approva report').click();
+  await expect(card).toContainText('3 di 4');
+  await page.getByRole('link', { name: 'Vai al confronto' }).click();
+  await expect(card).toContainText('4 di 4');
+  await button(page, 'Esegui test').click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('candidate è peggiorata in 1 caso');
+  await expect(card).toContainText('Rilascio bloccato, in tempo');
+  await button(page, 'Inizia a usarlo').click();
+  await expect(card).toHaveCount(0);
+
+  const next = page.locator('.next');
+  await expect(next).toContainText('0 di 4 fatti');
+  await go(page, 'Confronto');
+  await expect(page.getByRole('heading', { name: 'Prima approva un report' })).toBeVisible();
+  await go(page, 'Requisiti');
+  await page.getByLabel('Risposte corrette, minimo (%)').fill('80');
+  await go(page, 'Panoramica');
+  await expect(next).toContainText('1 di 4 fatti');
+  await next.getByRole('link', { name: 'Blocca i rilasci in automatico' }).click();
+  await expect(page.getByLabel('Comando da terminale')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('the tour ends in every way and never comes back by itself', async ({ page }) => {
+  await firstVisit(page);
+  await button(page, 'Salta').click();
+  await page.reload();
+  await expect(button(page, 'Esegui test')).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // The person has work of their own, with a result.
+  await go(page, 'Requisiti');
+  await page.getByLabel('Risposte corrette, minimo (%)').fill('77');
+  await go(page, 'Panoramica');
+  await button(page, 'Esegui test').click();
+  await expect(page.locator('.verdict')).toBeVisible();
+  const card = page.getByRole('region', { name: 'Tour guidato' });
+  const begin = async () => {
+    await button(page, 'Aiuto').click();
+    await button(page, 'Fai il tour').click();
+    await expect(card).toContainText('1 di 4');
+  };
+  const back = async () => {
+    await expect(card).toHaveCount(0);
+    await go(page, 'Report');
+    await expect(page.locator('.verdict')).toBeVisible();
+    await go(page, 'Requisiti');
+    await expect(page.getByLabel('Risposte corrette, minimo (%)')).toHaveValue('77');
+  };
+  await begin();
+  await page.keyboard.press('Escape');
+  await back();
+  await begin();
+  await button(page, 'Esegui test').click();
+  await expect(card).toContainText('2 di 4');
+  await go(page, 'Casi di test');
+  await back();
+  await begin();
+  await page.route('**/api/run', (route) => route.abort());
+  await button(page, 'Esegui test').click();
+  await expect(page.getByRole('alert')).toContainText('EvalCircuit non risponde');
+  await back();
+});
+
+test('a report and its approval survive a reload', async ({ page }) => {
+  await start(page);
+  await button(page, 'Esegui test').click();
+  await button(page, 'Approva report').click();
+  await expect(page.getByText('Bozza salvata qui alle')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Report approvato' })).toBeVisible();
+  await expect(page.getByRole('article').filter({ hasText: 'SKU K-2' })).toBeVisible();
+  await go(page, 'Confronto');
+  await expect(page.getByRole('heading', { name: 'Test da confrontare' })).toBeVisible();
+});
+
+test('changes several cases at once, and takes it back', async ({ page }) => {
+  await start(page);
+  await go(page, 'Casi di test');
+  await button(page, 'Seleziona più casi').click();
+  await page.getByText('Solo critici').click();
+  await button(page, 'Scegli tutti i 3').click();
+  await page.getByText('Solo critici').click();
+  await button(page, 'Segna normali').click();
+  await expect(page.getByText('3 casi sono ora normali.')).toBeVisible();
+  await expect(page.locator('.critical-tag')).toHaveCount(0);
+  await button(page, 'Annulla').click();
+  await expect(page.locator('.critical-tag')).toHaveCount(3);
+  await button(page, 'Sposta in Sviluppo').click();
+  await expect(button(page, 'Sviluppo 5')).toBeVisible();
+  await button(page, 'Rimuovi').click();
+  await expect(page.locator('details.line')).toHaveCount(3);
+  await button(page, 'Annulla').click();
+  await expect(page.locator('details.line')).toHaveCount(6);
+});
+
+test('filters stay in the address', async ({ page }) => {
+  await start(page);
+  await go(page, 'Casi di test');
+  await button(page, 'Verifica 4').click();
+  await page.getByText('Solo critici').click();
+  await expect(page.locator('details.line')).toHaveCount(3);
+  await page.reload();
+  await expect(page.locator('details.line')).toHaveCount(3);
+  await expect(page.getByText('3 casi su 6')).toBeVisible();
+  await button(page, 'Sviluppo 2').click();
+  await button(page, 'Mostra tutti i casi').click();
+  await expect(page.locator('details.line')).toHaveCount(6);
+});
+
+test('a very long list arrives a part at a time and is not sent when it is too long', async ({ page }) => {
+  await start(page);
+  const suite = JSON.parse(await (await page.request.get('/example.json')).text());
+  suite.cases = Array.from({ length: 3000 }, (_, i) => ({ ...suite.cases[3], id: `c${i}` }));
+  await page.locator('aside input[type=file]').setInputFiles(json('big.json', suite));
+  await go(page, 'Casi di test');
+  await expect(page.locator('details.line')).toHaveCount(100);
+  await button(page, 'Mostra altri 100 di 2.900').click();
+  await expect(page.locator('details.line')).toHaveCount(200);
+  await page.goto('/#casi?caso=c2500');
+  await expect(page.locator('details.line[open]')).toContainText('c2500');
+  let sent = 0;
+  await page.route('**/api/run', (route) => (sent++, route.abort()));
+  await go(page, 'Panoramica');
+  await button(page, 'Esegui test').click();
+  await expect(page.getByRole('alert')).toContainText('al massimo 5.000 risposte');
+  expect(sent).toBe(0);
+});
+
+test('says what the token can do', async ({ page }) => {
+  await page.route('**/api/session', (route) => {
+    const token = route.request().headers().authorization;
+    if (token === 'Bearer sbagliato') return route.fulfill({ status: 401, body: 'unauthorized' });
+    return route.fulfill({
+      json: token ? { access: 'token', role: 'viewer', can_run: false } : { access: 'token', can_run: false },
+    });
+  });
+  await page.route('**/api/run', (route) =>
+    route.fulfill({ status: 403, body: 'forbidden: role viewer cannot execute evaluations' }),
+  );
+  await start(page);
+  await go(page, 'Confronto');
+  await expect(page.getByText('Questo server chiede un token di accesso')).toBeVisible();
+  await page.getByLabel('Token').fill('sbagliato');
+  await expect(page.locator('main').getByText('Il server non riconosce questo token.')).toBeVisible();
+  await page.getByLabel('Token').fill('buono');
+  await expect(page.locator('main').getByText('Il tuo ruolo è viewer')).toBeVisible();
+  await go(page, 'Panoramica');
+  await button(page, 'Esegui test').click();
+  await expect(page.getByRole('alert')).toContainText('Il tuo token può solo leggere');
+});
+
+test('says when the program stops, and stops saying it when it is back', async ({ page }) => {
+  await page.clock.install();
+  await start(page);
+  await page.route('**/healthz', (route) => route.abort());
+  await page.clock.runFor(21_000);
+  await expect(page.getByText('EvalCircuit si è fermato.')).toHaveCount(0);
+  await page.clock.runFor(4_000);
+  await expect(page.getByText('EvalCircuit si è fermato.')).toBeVisible();
+  await page.unroute('**/healthz');
+  await page.clock.runFor(4_000);
+  await expect(page.getByText('EvalCircuit si è fermato.')).toHaveCount(0);
+});
+
+test('another review file can be undone', async ({ page }) => {
+  const file = (name: string) =>
+    json(`${name}-revisione-umana.json`, {
+      dataset: name,
+      casi: [1, 2].map((n) => ({
+        id: `${n}`,
+        domanda: `${name} ${n}`,
+        documenti: ['D'],
+        risposta: 'R',
+        verdetto_umano: null,
+      })),
+    });
+  await start(page);
+  await go(page, 'Revisione umana');
+  await page.getByLabel('Apri file di revisione').setInputFiles(file('primo'));
+  await page.keyboard.press('1');
+  await page.getByLabel('Apri altro file').setInputFiles(file('secondo'));
+  await expect(page.getByRole('heading', { name: 'secondo 1' })).toBeVisible();
+  await button(page, 'Annulla').click();
+  await expect(page.getByRole('heading', { name: 'primo 1' })).toBeVisible();
+  await expect(page.getByText('1 di 2 valutati')).toBeVisible();
+});
+
+test('downloads carry the name of the test and the day', async ({ page }) => {
+  await start(page);
+  await button(page, 'Esegui test').click();
+  for (const [name, ending] of [
+    ['Scarica JSON', 'json'],
+    ['Scarica CSV', 'csv'],
+  ]) {
+    const file = page.waitForEvent('download');
+    await button(page, name).click();
+    expect((await file).suggestedFilename()).toMatch(
+      new RegExp(`^report-ordini-pdf-\\d{4}-\\d{2}-\\d{2}\\.${ending}$`),
+    );
+  }
+});
+
+test('dark theme and compact lists are kept, and paper stays white', async ({ page }) => {
+  await start(page);
+  await button(page, 'Aspetto').click();
+  await button(page, 'Scuro').click();
+  await button(page, 'Compatta').click();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  const colour = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(await colour()).toBe('rgb(21, 21, 20)');
+  expect((await page.locator('.caserow').first().boundingBox())!.height).toBeLessThan(40);
+  await page.emulateMedia({ media: 'print' });
+  expect(await colour()).toBe('rgb(255, 255, 255)');
+});
+
+/** Text that is hard to read on what lies behind it. */
+function faintText(): string[] {
+  const parts = (c: string) => (c.match(/[\d.]+/g) || []).map(Number);
+  const light = (c: number[]) => {
+    const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const faults = new Set<string>();
+  const words = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (words.nextNode()) {
+    const e = words.currentNode.parentElement!;
+    const text = words.currentNode.textContent!.trim();
+    const box = e.getBoundingClientRect();
+    if (!text || box.width < 2 || box.height < 2 || e.closest(':disabled, .sr, [hidden], script, style')) continue;
+    let back: number[] | null = null;
+    for (let p: Element | null = e; p && !back; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      // Where the sweep has come in, its colour is the one behind the text.
+      const swept = s.backgroundImage.startsWith('linear-gradient') && s.backgroundPosition === '0px 0px';
+      const c = parts(swept ? s.backgroundImage.match(/rgba?\([^)]+\)/)![0] : s.backgroundColor);
+      if (c.length === 3 || c[3] === 1) back = c.slice(0, 3);
+    }
+    const [a, b] = [light(parts(getComputedStyle(e).color).slice(0, 3)), light(back || [255, 255, 255])];
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < 4.5) faults.add(`${ratio.toFixed(1)} "${text.slice(0, 30)}" ${e.tagName}.${e.className}`);
+  }
+  return [...faults];
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`every text can be read in the ${scheme} theme`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    await start(page);
+    await button(page, 'Esegui test').click();
+    await expect(page.locator('.verdict')).toBeVisible();
+    expect(await page.evaluate(faintText), 'report').toEqual([]);
+    await button(page, 'Approva report').hover();
+    expect(await page.evaluate(faintText), 'pointed at').toEqual([]);
+    for (const [link] of SECTIONS) {
+      await go(page, link);
+      // The old page is still there until the new one is drawn.
+      await expect(page).toHaveTitle(`${link} | EvalCircuit`);
+      const line = page.locator('details.line').first();
+      if (await line.count()) await line.locator('> summary').click();
+      expect(await page.evaluate(faintText), link).toEqual([]);
+    }
+    await go(page, 'Casi di test');
+    await button(page, 'Seleziona più casi').click();
+    await button(page, 'Scegli tutti i 6').click();
+    expect(await page.evaluate(faintText), 'several cases').toEqual([]);
+    for (const name of ['Aspetto', 'Aiuto']) {
+      await button(page, name).click();
+      expect(await page.evaluate(faintText), name).toEqual([]);
+      await page.keyboard.press('Escape');
+    }
+  });
+}

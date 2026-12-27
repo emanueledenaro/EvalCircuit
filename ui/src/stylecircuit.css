@@ -1,0 +1,242 @@
+/* StyleCircuit 0.1.0, colours for both themes. Copied from the library: change them there. */
+:root {
+  --sc-1: 4px;
+  --sc-2: 8px;
+  --sc-3: 12px;
+  --sc-4: 16px;
+  --sc-6: 24px;
+  --sc-8: 32px;
+  --sc-12: 48px;
+  --sc-cut-s: 6px;
+  --sc-cut: 8px;
+  --sc-cut-l: 12px;
+  --sc-cut-xl: 32px;
+}
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --sc-brand: #ffd204;
+  --sc-brand-hover: #ffe46b;
+  --sc-on-brand: #0d0d0d;
+  --sc-shell: #0d0d0d;
+  --sc-shell-soft: #2e2e2c;
+  --sc-shell-line: #0d0d0d;
+  --sc-on-shell: #ffffff;
+  --sc-on-shell-muted: #d3d4ce;
+  --sc-ground: #f2f2ef;
+  --sc-surface: #ffffff;
+  --sc-surface-soft: #f2f2ef;
+  --sc-ink: #141413;
+  --sc-on-ink: #ffffff;
+  --sc-muted: #5a5b55;
+  --sc-line: #d9dad3;
+  --sc-hair: #e8e8e3;
+  --sc-edge: #85867e;
+  --sc-track: #dcdcd5;
+  --sc-message: #fff3b8;
+  --sc-pass: #0f6340;
+  --sc-pass-soft: #e9f4ec;
+  --sc-fail: #a92c1b;
+  --sc-fail-soft: #fcebe7;
+  --sc-fail-fill: #a92c1b;
+}
+/* Paper is always white, so the dark theme stays on the screen. */
+@media screen {
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --sc-brand: #ffd204;
+    --sc-brand-hover: #ffe46b;
+    --sc-on-brand: #0d0d0d;
+    --sc-shell: #0a0a09;
+    --sc-shell-soft: #2e2e2c;
+    --sc-shell-line: #3a3a36;
+    --sc-on-shell: #f4f4ef;
+    --sc-on-shell-muted: #c4c5be;
+    --sc-ground: #151514;
+    --sc-surface: #1f1f1d;
+    --sc-surface-soft: #2c2c29;
+    --sc-ink: #ecece6;
+    --sc-on-ink: #141413;
+    --sc-muted: #b0b1a9;
+    --sc-line: #3a3a36;
+    --sc-hair: #30302d;
+    --sc-edge: #85867e;
+    --sc-track: #3d3d39;
+    --sc-message: #3b3308;
+    --sc-pass: #7bd3a4;
+    --sc-pass-soft: #17301f;
+    --sc-fail: #ffa08e;
+    --sc-fail-soft: #3d1912;
+    --sc-fail-fill: #a92c1b;
+  }
+  @media (prefers-color-scheme: dark) {
+    [data-theme='auto'] {
+      color-scheme: dark;
+      --sc-brand: #ffd204;
+      --sc-brand-hover: #ffe46b;
+      --sc-on-brand: #0d0d0d;
+      --sc-shell: #0a0a09;
+      --sc-shell-soft: #2e2e2c;
+      --sc-shell-line: #3a3a36;
+      --sc-on-shell: #f4f4ef;
+      --sc-on-shell-muted: #c4c5be;
+      --sc-ground: #151514;
+      --sc-surface: #1f1f1d;
+      --sc-surface-soft: #2c2c29;
+      --sc-ink: #ecece6;
+      --sc-on-ink: #141413;
+      --sc-muted: #b0b1a9;
+      --sc-line: #3a3a36;
+      --sc-hair: #30302d;
+      --sc-edge: #85867e;
+      --sc-track: #3d3d39;
+      --sc-message: #3b3308;
+      --sc-pass: #7bd3a4;
+      --sc-pass-soft: #17301f;
+      --sc-fail: #ffa08e;
+      --sc-fail-soft: #3d1912;
+      --sc-fail-fill: #a92c1b;
+    }
+  }
+}
+
+/* Scroll map: the page's scrollbar, with what is on the page drawn on it. */
+.sc-mapped {
+  scrollbar-width: none;
+}
+.sc-mapped::-webkit-scrollbar {
+  display: none;
+}
+.sc-map,
+.sc-map * {
+  box-sizing: border-box;
+  corner-shape: bevel;
+}
+.sc-map {
+  position: fixed;
+  z-index: 4;
+  top: 4px;
+  right: 2px;
+  bottom: 4px;
+  width: 16px;
+  touch-action: none;
+  user-select: none;
+}
+.sc-map[hidden] {
+  display: none;
+}
+.sc-map::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 8px;
+  border-radius: 4px;
+  background: var(--sc-track);
+  opacity: 0;
+  transition:
+    width 0.16s,
+    opacity 0.16s;
+}
+.sc-map .thumb {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  border-radius: 4px;
+  /* The sweep of the series, standing up: it fills a tall bar from the top. */
+  background: linear-gradient(150deg, var(--sc-brand) 50%, transparent 50.1%) 0 100% / 100% 260% no-repeat
+    var(--sc-edge);
+  transition:
+    width 0.16s,
+    background-position 0.26s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.sc-map:hover::before,
+.sc-map.dragging::before {
+  width: 16px;
+  opacity: 1;
+}
+.sc-map:hover .thumb,
+.sc-map.dragging .thumb {
+  width: 16px;
+  border-radius: 6px;
+  background-color: var(--sc-ink);
+}
+.sc-map.dragging .thumb {
+  background-position: 0 0;
+}
+.sc-map i {
+  position: absolute;
+  right: 0;
+  width: 8px;
+  height: 2px;
+  background: var(--sc-muted);
+  pointer-events: none;
+  transition: width 0.16s;
+}
+.sc-map:hover i,
+.sc-map.dragging i {
+  width: 16px;
+}
+.sc-map i.here,
+.sc-map i.fail {
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  margin-top: -3px;
+  border: 1px solid var(--sc-ink);
+  border-radius: 50%;
+  background: var(--sc-brand);
+}
+.sc-map i.fail {
+  border-color: var(--sc-surface);
+  background: var(--sc-fail);
+}
+.sc-map:hover i.here,
+.sc-map:hover i.fail,
+.sc-map.dragging i.here,
+.sc-map.dragging i.fail {
+  right: 3px;
+  width: 10px;
+  height: 10px;
+  margin-top: -4px;
+}
+.sc-map .tip {
+  position: absolute;
+  right: 24px;
+  width: max-content;
+  max-width: 280px;
+  padding: 6px 12px;
+  overflow: hidden;
+  border-radius: var(--sc-cut);
+  background: var(--sc-ink);
+  color: var(--sc-on-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+.sc-map .tip.fail {
+  background: var(--sc-fail-fill);
+  color: var(--sc-on-shell);
+}
+/* Boxes that scroll inside the page keep the system's bar, thin and in the same colours. */
+.sc-thin,
+.sc-options {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sc-edge) transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-map,
+  .sc-map *,
+  .sc-map::before {
+    transition: none !important;
+  }
+}
+@media print {
+  .sc-map {
+    display: none;
+  }
+}

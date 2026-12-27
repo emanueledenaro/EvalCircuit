@@ -15,6 +15,32 @@ export function casesIn(suite: Suite, split: string): EvalCase[] {
   return suite.cases.filter((c) => (split === 'all' ? c.split !== 'live' : c.split === split));
 }
 
+const indexes = new WeakMap<Suite, Map<string, EvalCase>>();
+/** Looking through the whole list for every mistake would take seconds with thousands of cases. */
+function caseIn(suite: Suite | null, id: string): EvalCase | undefined {
+  if (!suite) return undefined;
+  let index = indexes.get(suite);
+  if (!index) indexes.set(suite, (index = new Map(suite.cases.map((c) => [c.id, c]))));
+  return index.get(id);
+}
+
+/** Such as report-ordini-pdf-2026-12-27, so two reports in the same folder can be told apart. */
+export function reportName(report: Report): string {
+  const test = report.suite
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 40)
+    .replace(/^-|-$/g, '');
+  const made = new Date(report.timestamp || NaN);
+  const two = (n: number) => String(n).padStart(2, '0');
+  const day = Number.isNaN(made.getTime())
+    ? ''
+    : `${made.getFullYear()}-${two(made.getMonth() + 1)}-${two(made.getDate())}`;
+  return ['report', test, day].filter(Boolean).join('-');
+}
+
 export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -238,7 +264,7 @@ function show(value: unknown): string {
 
 function outputOf(trial: Trial, suite: Suite | null): unknown {
   if (trial.output !== undefined) return trial.output;
-  return suite?.cases.find((c) => c.id === trial.case)?.replay?.[trial.variant]?.output;
+  return caseIn(suite, trial.case)?.replay?.[trial.variant]?.output;
 }
 
 /** Live models answer with text, so a JSON answer may still need parsing. */
@@ -260,7 +286,7 @@ function answerFor(trial: Trial, suite: Suite | null, grader?: Grader): string |
 
 function findingsFor(trial: Trial, suite: Suite | null): Finding[] {
   if (trial.error) return [{ label: t('Errore di esecuzione', 'Execution error'), reason: trial.error }];
-  const c = suite?.cases.find((x) => x.id === trial.case);
+  const c = caseIn(suite, trial.case);
   return trial.grades
     .filter((g) => g.verdict !== 'correct')
     .map((g) => {
@@ -291,7 +317,7 @@ function findingsFor(trial: Trial, suite: Suite | null): Finding[] {
 }
 
 function questionOf(id: string, suite: Suite | null): string {
-  const c = suite?.cases.find((x) => x.id === id);
+  const c = caseIn(suite, id);
   return c ? caseQuestion(c) : t(`Caso ${id}`, `Case ${id}`);
 }
 
@@ -356,4 +382,37 @@ export function changedCases(kind: 'worse' | 'better', diff: VariantDiff, now: R
       }),
     };
   });
+}
+
+/** One row for each trial, for a spreadsheet. */
+export function reportCSV(report: Report): string {
+  const cell = (value: unknown) => {
+    const text = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+    // A spreadsheet runs a cell that starts like a formula, and answers can come from anyone.
+    const safe = typeof value !== 'number' && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return /[",;\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+  };
+  const rows: unknown[][] = [
+    ['variant', 'case', 'category', 'repeat', 'critical', 'passed', 'failed_checks', 'reasons', 'output'],
+    ...report.trials.map((x) => {
+      const failed = x.grades.filter((g) => g.verdict !== 'correct');
+      return [
+        x.variant,
+        x.case,
+        x.category,
+        x.repeat,
+        Boolean(x.critical),
+        x.passed,
+        failed.map((g) => g.grader).join(' '),
+        x.error ||
+          failed
+            .map((g) => g.reason)
+            .filter(Boolean)
+            .join(' '),
+        x.output,
+      ];
+    }),
+  ];
+  // The mark at the start tells Excel that accents are UTF-8.
+  return `\ufeff${rows.map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`;
 }

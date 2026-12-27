@@ -1,61 +1,8 @@
-import { useId, useState } from 'react';
 import { t } from '../i18n';
 import { Suite } from '../types';
+import { NumberField } from '../ui';
 
 type Props = { suite: Suite; onUpdate: (patch: Partial<Suite>) => void };
-
-type NumberProps = {
-  label: string;
-  hint: string;
-  value: number | undefined;
-  min: number;
-  max?: number;
-  whole?: boolean;
-  required?: boolean;
-  placeholder?: string;
-  onChange: (value: number | undefined) => void;
-};
-
-function NumberField({ label, hint, value, onChange, ...input }: NumberProps) {
-  const [text, setText] = useState(value === undefined ? '' : String(value));
-  const id = useId();
-  const { min, max, whole, required, placeholder } = input;
-  const problem = (raw: string) => {
-    if (raw.trim() === '') return required;
-    const n = Number(raw);
-    return !Number.isFinite(n) || n < min || (max !== undefined && n > max) || (whole && !Number.isInteger(n));
-  };
-  const range =
-    max === undefined
-      ? t(`Scrivi un numero da ${min} in su.`, `Enter a number, ${min} or more.`)
-      : whole
-        ? t(`Scrivi un numero intero da ${min} a ${max}.`, `Enter a whole number from ${min} to ${max}.`)
-        : t(`Scrivi un numero da ${min} a ${max}.`, `Enter a number from ${min} to ${max}.`);
-  const wrong = problem(text);
-  return (
-    <label className="field">
-      {label}
-      <input
-        inputMode="decimal"
-        value={text}
-        placeholder={placeholder}
-        aria-invalid={wrong}
-        aria-describedby={id}
-        onChange={(e) => {
-          // Italian keyboards write decimals with a comma.
-          const raw = e.target.value.replace(',', '.');
-          setText(raw);
-          if (!problem(raw)) onChange(raw.trim() === '' ? undefined : Number(raw));
-        }}
-      />
-      <small id={id} className={wrong ? 'fail' : undefined}>
-        {wrong
-          ? `${range} ${value === undefined ? '' : t(`Per ora resta ${value}.`, `Keeping ${value} for now.`)}`
-          : hint}
-      </small>
-    </label>
-  );
-}
 
 export function LimitsStep({ suite, onUpdate }: Props) {
   return (
@@ -107,6 +54,7 @@ export function LimitsStep({ suite, onUpdate }: Props) {
               '95% of answers must arrive within this time.',
             )}
             min={0}
+            step={100}
             placeholder={t('Nessun limite', 'No limit')}
             value={suite.max_p95_ms || undefined}
             onChange={(v) => onUpdate({ max_p95_ms: v ?? 0 })}
@@ -115,6 +63,7 @@ export function LimitsStep({ suite, onUpdate }: Props) {
             label={t('Costo massimo (USD)', 'Maximum cost (USD)')}
             hint={t('Per ogni risposta corretta.', 'For each right answer.')}
             min={0}
+            step={0.01}
             placeholder={t('Nessun limite', 'No limit')}
             value={suite.max_cost_per_correct_usd}
             onChange={(v) => onUpdate({ max_cost_per_correct_usd: v })}
