@@ -6,6 +6,9 @@
   Cut corners, like the owl's head, on everything: 8 on fields and buttons, 12 on main
   actions and panels, 32 on the result. Safari and Firefox round them instead.
 
+  Places: in a message the action follows its text and closing stays in the corner;
+  in an open item, removing sits alone in the last row, on the far side.
+
   Motion has three moves, each with a meaning:
   sweep = a slanted edge, like the letters of the logo, fills what is chosen or pointed at;
   draw = a line or a bar grows from the left, for focus and results;
@@ -233,10 +236,11 @@ button:disabled {
   background: var(--track);
   color: #55564f;
 }
+/* Quiet until pointed at: it is always there, but it is never the next step. */
 .danger {
   --sweep: var(--red-soft);
-  align-self: flex-start;
-  border-color: var(--red);
+  border-color: transparent;
+  background-color: transparent;
   color: var(--red);
 }
 .danger:hover:not(:disabled) {
@@ -512,38 +516,73 @@ main > div > section {
 }
 
 /* Messages */
-.notice,
-.tip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 24px;
-  align-items: center;
-  padding: 12px 16px 12px 24px;
-  border-radius: var(--cut);
+.notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: start;
+  padding: 8px 12px 8px 16px;
+  border-radius: var(--cut-big);
   background: var(--message);
 }
-.notice > div,
-.tip > p {
-  flex: 1 1 280px;
+/* The mark, the first line, the action and the close button share a line 44 tall. */
+.mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 8px 0;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--yellow);
+  font: 700 16px/1 var(--title);
+}
+.mark .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 3;
+}
+.say {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  align-items: flex-start;
+}
+.say > div {
   max-width: 76ch;
+  padding: 10px 0;
+}
+.say p + p {
+  margin-top: 8px;
+}
+.say > button,
+.say > .file {
+  --sweep: var(--yellow);
+  border-color: var(--ink);
+  background-color: transparent;
+}
+.say > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 .notice.error {
-  padding-block: 24px;
   border: 1px solid var(--red);
   background: var(--red-soft);
+}
+.notice.error .mark {
+  background: var(--red);
+  color: var(--white);
 }
 .notice.error h2 {
   margin-bottom: 4px;
   color: var(--red);
 }
-.warnings {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px;
-  border-radius: var(--cut);
-  background: var(--message);
-  list-style: none;
+.say:has(h2) > button {
+  margin-bottom: 8px;
+}
+.notice.error .say > button {
+  --sweep: var(--white);
 }
 
 /* Panels */
@@ -896,6 +935,18 @@ h3.muted {
   gap: 24px;
   padding: 24px;
   border-top: 1px solid var(--hair);
+}
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  align-items: center;
+  margin: 0 -24px -24px;
+  padding: 12px 12px 12px 24px;
+  border-top: 1px solid var(--hair);
+}
+.foot .danger {
+  margin-left: auto;
 }
 .extra {
   display: flex;
@@ -1822,6 +1873,16 @@ kbd {
   .actions > * {
     flex: 1 1 auto;
   }
+  .head .actions {
+    gap: 8px;
+  }
+  .head .actions > * {
+    padding-inline: 12px;
+  }
+  .say > button,
+  .say > .file {
+    margin-bottom: 8px;
+  }
   /* The result comes first on a phone: the tools of the report take one row. */
   .tools {
     display: grid;
@@ -1841,22 +1902,6 @@ kbd {
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .notice {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    padding: 8px 8px 8px 16px;
-  }
-  .notice.error {
-    padding-block: 16px;
-  }
-  .notice > .plain {
-    grid-area: 1 / 2;
-    align-self: start;
-  }
-  .notice > :not(div, .plain) {
-    grid-column: 1 / -1;
-    margin-right: 8px;
-  }
   .needs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-flow: row;
@@ -1870,6 +1915,10 @@ kbd {
   .panel,
   .editor {
     padding: 20px 16px;
+  }
+  .foot {
+    margin: 0 -16px -20px;
+    padding: 8px 4px 8px 16px;
   }
   .empty {
     padding: 32px 16px;

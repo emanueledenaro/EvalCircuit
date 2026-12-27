@@ -36,7 +36,7 @@ async function start(page: Page) {
 
 async function editCases(page: Page, change: (cases: any[]) => void) {
   await go(page, 'Casi di test');
-  await button(page, 'Modifica come JSON').click();
+  await button(page, 'Modifica JSON').click();
   const editor = page.getByLabel('Tutti i casi');
   const cases = JSON.parse(await editor.inputValue());
   change(cases);

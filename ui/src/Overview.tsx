@@ -2,7 +2,7 @@ import { ReactNode, useState } from 'react';
 import { number, t } from './i18n';
 import { buildRunCommand, EvalCase, needsTerminal, Report, Suite } from './types';
 import { casesIn, caseQuestion, describeVerdict, plural, splitLabel } from './results';
-import { FileButton, Icon, Owl } from './ui';
+import { FileButton, Icon, Message, Owl } from './ui';
 import { Command, SuiteCommand } from './components/Command';
 
 type Props = {
@@ -221,16 +221,15 @@ export function Overview(props: Props) {
       )}
 
       {isExample && !report && !needsTerminal(suite) && (
-        <div className="tip">
+        <Message kind="info" action={<FileButton label={t('Apri file', 'Open file')} onFile={onOpen} />}>
           <p>
             <strong>{t('Questo è un esempio.', 'This is an example.')}</strong>{' '}
             {t(
-              'Premi Esegui test per vedere come funziona, oppure apri il tuo file.',
-              'Press Run test to see how it works, or open your own file.',
+              'Premi Esegui test oppure apri il tuo file.',
+              'Press Run test, or open your own file.',
             )}
           </p>
-          <FileButton label={t('Apri file', 'Open file')} onFile={onOpen} />
-        </div>
+        </Message>
       )}
 
       {needsTerminal(suite) && <TerminalSteps {...props} />}

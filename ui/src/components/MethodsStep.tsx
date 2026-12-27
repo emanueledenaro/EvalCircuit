@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { t } from '../i18n';
 import { Grader, Suite, Variant } from '../types';
-import { Icon, ListField, NameField, NumberField, Option, Pick } from '../ui';
+import { EditorFoot, Icon, ListField, Message, NameField, NumberField, Option, Pick } from '../ui';
 import { JSONDraftEditor } from './JSONDraftEditor';
 
 type Props = {
@@ -172,15 +172,17 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                   </label>
 
                   {v.provider !== 'replay' && (
-                    <div className="tip">
+                    <Message
+                      kind="info"
+                      action={<a href="#panoramica">{t('Vedi il comando', 'See the command')}</a>}
+                    >
                       <p>
                         {t(
                           'Con risposte dal vivo il test parte dal terminale e può avere un costo.',
                           'With live answers the test starts from the terminal and can cost money.',
                         )}
                       </p>
-                      <a href="#panoramica">{t('Vedi il comando', 'See the command')}</a>
-                    </div>
+                    </Message>
                   )}
 
                   {v.provider !== 'replay' && (
@@ -243,14 +245,14 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                         onChange={(temperature) => updateVariant(idx, { temperature })}
                       />
                       <NumberField
-                        label={t('Dollari per milione di token in ingresso', 'Dollars per million input tokens')}
+                        label={t('Token in ingresso ($/milione)', 'Input tokens ($/million)')}
                         min={0}
                         step={0.1}
                         value={v.input_usd_per_million}
                         onChange={(input_usd_per_million) => updateVariant(idx, { input_usd_per_million })}
                       />
                       <NumberField
-                        label={t('Dollari per milione di token in uscita', 'Dollars per million output tokens')}
+                        label={t('Token in uscita ($/milione)', 'Output tokens ($/million)')}
                         min={0}
                         step={0.1}
                         value={v.output_usd_per_million}
@@ -258,19 +260,19 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                       />
                     </div>
                   </details>
-                  {suite.variants.length > 1 && (
-                    <button
-                      className="danger"
-                      onClick={() => {
-                        const before = suite.variants;
-                        onUpdate({ variants: before.filter((_, i) => i !== idx) });
-                        setOpenVariant(null);
-                        onRemoved(v.id, () => onUpdate({ variants: before }));
-                      }}
-                    >
-                      {t('Rimuovi variante', 'Remove variant')}
-                    </button>
-                  )}
+                  <EditorFoot
+                    label={t('Rimuovi variante', 'Remove variant')}
+                    onRemove={
+                      suite.variants.length > 1
+                        ? () => {
+                            const before = suite.variants;
+                            onUpdate({ variants: before.filter((_, i) => i !== idx) });
+                            setOpenVariant(null);
+                            onRemoved(v.id, () => onUpdate({ variants: before }));
+                          }
+                        : undefined
+                    }
+                  />
                 </div>
               )}
             </details>
@@ -283,7 +285,7 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
           <h2>{t('Controlli', 'Checks')}</h2>
           <div className="actions">
             <button onClick={() => setDevGraders((v) => !v)}>
-              {devGraders ? t('Torna alla lista', 'Back to the list') : t('Modifica come JSON', 'Edit as JSON')}
+              {devGraders ? t('Torna alla lista', 'Back to the list') : t('Modifica JSON', 'Edit JSON')}
             </button>
             {!devGraders && (
               <button
@@ -437,19 +439,19 @@ export function MethodsStep({ suite, onUpdate, onRemoved }: Props) {
                         onCommit={(val) => updateGrader(idx, { schema: val as Record<string, unknown> })}
                       />
                     )}
-                    {suite.graders.length > 1 && (
-                      <button
-                        className="danger"
-                        onClick={() => {
-                          const before = suite.graders;
-                          onUpdate({ graders: before.filter((_, i) => i !== idx) });
-                          setOpenGrader(null);
-                          onRemoved(g.id, () => onUpdate({ graders: before }));
-                        }}
-                      >
-                        {t('Rimuovi controllo', 'Remove check')}
-                      </button>
-                    )}
+                    <EditorFoot
+                      label={t('Rimuovi controllo', 'Remove check')}
+                      onRemove={
+                        suite.graders.length > 1
+                          ? () => {
+                              const before = suite.graders;
+                              onUpdate({ graders: before.filter((_, i) => i !== idx) });
+                              setOpenGrader(null);
+                              onRemoved(g.id, () => onUpdate({ graders: before }));
+                            }
+                          : undefined
+                      }
+                    />
                   </div>
                 )}
               </details>

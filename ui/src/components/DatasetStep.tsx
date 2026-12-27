@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { t } from '../i18n';
 import { detectDatasetWarnings, EvalCase, Suite } from '../types';
 import { asText, caseQuestion, casesNeeded, splitLabel } from '../results';
-import { Empty, FileButton, Icon, NameField, Pick } from '../ui';
+import { EditorFoot, Empty, FileButton, Icon, Message, NameField, Pick } from '../ui';
 import { JSONDraftEditor } from './JSONDraftEditor';
 
 type Props = {
@@ -117,7 +117,7 @@ export function DatasetStep({ suite, onChange, onRemoved, onOpen }: Props) {
         </div>
         <div className="actions">
           <button onClick={() => setAsJSON((v) => !v)}>
-            {asJSON ? t('Torna alla lista', 'Back to the list') : t('Modifica come JSON', 'Edit as JSON')}
+            {asJSON ? t('Torna alla lista', 'Back to the list') : t('Modifica JSON', 'Edit JSON')}
           </button>
           {!asJSON && suite.cases.length > 0 && (
             <button className="primary" onClick={addCase}>
@@ -129,11 +129,11 @@ export function DatasetStep({ suite, onChange, onRemoved, onOpen }: Props) {
       </div>
 
       {warnings.length > 0 && suite.cases.length > 0 && (
-        <ul className="warnings">
+        <Message kind="warning">
           {warnings.map((w) => (
-            <li key={w}>{w}</li>
+            <p key={w}>{w}</p>
           ))}
-        </ul>
+        </Message>
       )}
 
       {asJSON ? (
@@ -256,19 +256,6 @@ export function DatasetStep({ suite, onChange, onRemoved, onOpen }: Props) {
                             <input value={c.category} onChange={(e) => updateCase(i, { category: e.target.value })} />
                           </label>
                         </div>
-                        <label className="check">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(c.critical)}
-                            onChange={(e) => updateCase(i, { critical: e.target.checked })}
-                          />
-                          <span>
-                            {t('Caso critico', 'Critical case')}{' '}
-                            <small>
-                              {t('Un solo errore qui blocca il rilascio.', 'A single mistake here blocks the release.')}
-                            </small>
-                          </span>
-                        </label>
                         {Boolean(c.messages?.length || c.context?.length || c.expected_tools?.length) && (
                           <dl className="extra">
                             {c.messages?.map((m, n) => (
@@ -301,9 +288,21 @@ export function DatasetStep({ suite, onChange, onRemoved, onOpen }: Props) {
                             ))}
                           </dl>
                         )}
-                        <button className="danger" onClick={() => removeCase(i)}>
-                          {t('Rimuovi caso', 'Remove case')}
-                        </button>
+                        <EditorFoot label={t('Rimuovi caso', 'Remove case')} onRemove={() => removeCase(i)}>
+                          <label className="check">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(c.critical)}
+                              onChange={(e) => updateCase(i, { critical: e.target.checked })}
+                            />
+                            <span>
+                              {t('Caso critico', 'Critical case')}{' '}
+                              <small>
+                                {t('Un solo errore qui blocca il rilascio.', 'A single mistake here blocks the release.')}
+                              </small>
+                            </span>
+                          </label>
+                        </EditorFoot>
                       </div>
                     )}
                   </details>

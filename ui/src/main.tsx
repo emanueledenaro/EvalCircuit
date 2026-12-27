@@ -5,7 +5,7 @@ import './style.css';
 import { lang, setLang, t } from './i18n';
 import { needsTerminal, Report, Suite } from './types';
 import { casesIn, plural, Run, splitLabel } from './results';
-import { downloadJSON, FileButton, Icon, IconName, LanguagePicker, Owl } from './ui';
+import { downloadJSON, FileButton, Icon, IconName, LanguagePicker, Message, Owl } from './ui';
 import { Overview } from './Overview';
 import { Review } from './Review';
 import { LimitsStep } from './components/LimitsStep';
@@ -311,16 +311,14 @@ function App() {
   const noticeBar = (
     <div role={notice?.kind === 'error' ? 'alert' : 'status'}>
       {notice && (
-        <div className={`notice ${notice.kind}`}>
-          <div>
-            {notice.title && <h2>{notice.title}</h2>}
-            <p>{notice.text}</p>
-          </div>
-          {notice.action && <button onClick={notice.action.run}>{notice.action.label}</button>}
-          <button className="plain" aria-label={t('Chiudi messaggio', 'Close message')} onClick={() => setNotice(null)}>
-            <Icon name="close" />
-          </button>
-        </div>
+        <Message
+          kind={notice.kind}
+          title={notice.title}
+          onClose={() => setNotice(null)}
+          action={notice.action && <button onClick={notice.action.run}>{notice.action.label}</button>}
+        >
+          <p>{notice.text}</p>
+        </Message>
       )}
     </div>
   );

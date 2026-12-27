@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Message } from '../ui';
 import { t } from '../i18n';
 import { Suite, unsafeInTerminal } from '../types';
 
@@ -7,17 +8,14 @@ export function SuiteCommand({ suite, text, primary }: { suite: Suite; text: str
   const unsafe = unsafeInTerminal(suite);
   if (unsafe === null) return <Command text={text} primary={primary} />;
   return (
-    <div className="notice error" role="alert">
-      <div>
-        <h2>{t('Comando non mostrato', 'Command not shown')}</h2>
-        <p>
-          {t(
-            `Questo file contiene un nome o un indirizzo che nel terminale potrebbe eseguire altro: "${unsafe.slice(0, 80)}". Correggilo in Varianti e controlli. Se il file arriva da altri, non fidarti.`,
-            `This file has a name or an address that could run something else in the terminal: "${unsafe.slice(0, 80)}". Correct it in Variants and checks. If the file came from someone else, do not trust it.`,
-          )}
-        </p>
-      </div>
-    </div>
+    <Message kind="error" role="alert" title={t('Comando non mostrato', 'Command not shown')}>
+      <p>
+        {t(
+          `Questo file contiene un nome o un indirizzo che nel terminale potrebbe eseguire altro: "${unsafe.slice(0, 80)}". Correggilo in Varianti e controlli. Se il file arriva da altri, non fidarti.`,
+          `This file has a name or an address that could run something else in the terminal: "${unsafe.slice(0, 80)}". Correct it in Variants and checks. If the file came from someone else, do not trust it.`,
+        )}
+      </p>
+    </Message>
   );
 }
 

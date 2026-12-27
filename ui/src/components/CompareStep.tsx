@@ -266,8 +266,11 @@ export function CompareStep(props: Props) {
       {baseline ? (
         <>
           <section className="panel">
-            <h2>{t('Report approvato', 'Approved report')}</h2>
-            <div className="row">
+            <div className="head">
+              <h2>{t('Report approvato', 'Approved report')}</h2>
+              <button onClick={onClear}>{t('Togli', 'Remove')}</button>
+            </div>
+            <div>
               <p>
                 <strong>{baseline.report.suite}</strong>, {splitLabel(baseline.report.split)}
                 <br />
@@ -275,7 +278,6 @@ export function CompareStep(props: Props) {
                   {baseline.report.stats.map((s) => `${s.variant} ${percent(s.accuracy)}`).join(', ')}
                 </span>
               </p>
-              <button onClick={onClear}>{t('Togli', 'Remove')}</button>
             </div>
           </section>
           <section className="panel">

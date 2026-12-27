@@ -16,6 +16,7 @@ const PATHS = {
   plus: 'M12 5v14M5 12h14',
   minus: 'M5 12h14',
   close: 'M6 6l12 12M18 6 6 18',
+  trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5',
   menu: 'M4 7h16M4 12h16M4 17h16',
 };
 export type IconName = keyof typeof PATHS;
@@ -164,6 +165,53 @@ export function Pick(props: {
             </button>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** Every message has the same shape: mark, text, its action right after the text, close in the corner. */
+export function Message(props: {
+  kind: 'ok' | 'info' | 'warning' | 'error';
+  title?: string;
+  children: ReactNode;
+  action?: ReactNode;
+  onClose?: () => void;
+  role?: string;
+}) {
+  const { kind, title, children, action, onClose, role } = props;
+  return (
+    <div className={`notice ${kind}`} role={role}>
+      <span className="mark" aria-hidden="true">
+        {kind === 'ok' ? <Icon name="review" /> : kind === 'info' ? 'i' : '!'}
+      </span>
+      <div className="say">
+        <div>
+          {title && <h2>{title}</h2>}
+          {children}
+        </div>
+        {action}
+      </div>
+      {onClose && (
+        <button className="plain" aria-label={t('Chiudi messaggio', 'Close message')} onClick={onClose}>
+          <Icon name="close" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Last row of an open item. Removing stays apart from the fields, on the far side. */
+export function EditorFoot(props: { children?: ReactNode; label: string; onRemove?: () => void }) {
+  if (!props.children && !props.onRemove) return null;
+  return (
+    <div className="foot">
+      {props.children}
+      {props.onRemove && (
+        <button className="danger" onClick={props.onRemove}>
+          <Icon name="trash" />
+          {props.label}
+        </button>
       )}
     </div>
   );
