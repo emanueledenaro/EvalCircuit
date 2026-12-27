@@ -1,0 +1,20 @@
+name: EvalCircuit
+# The action on its own example, as a project that uses it would see it.
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  example:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o evalcircuit ./cmd/evalcircuit
+      - uses: ./
+        with:
+          binary: ./evalcircuit
+          config: examples/orders.json
+          variant: candidate
