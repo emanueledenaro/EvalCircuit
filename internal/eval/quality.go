@@ -35,6 +35,26 @@ func normalizedInputKey(v any) string {
 	return Hash(canonicalizeJSON(v))
 }
 
+func normalizedCaseInputKey(c Case) string {
+	if len(c.Messages) > 0 {
+		norm := make([]Message, len(c.Messages))
+		for i, m := range c.Messages {
+			norm[i] = Message{
+				Role:    strings.ToLower(strings.TrimSpace(m.Role)),
+				Content: strings.Join(strings.Fields(strings.ToLower(m.Content)), " "),
+			}
+		}
+		return Hash(struct {
+			Input    any       `json:"input,omitempty"`
+			Messages []Message `json:"messages"`
+		}{
+			Input:    canonicalizeJSON(c.Input),
+			Messages: norm,
+		})
+	}
+	return normalizedInputKey(c.Input)
+}
+
 // CheckDatasetQuality analyzes dev/holdout leakage, critical-case placement,
 // duplicate inputs, holdout sample size, and static replay repeat inflation.
 func CheckDatasetQuality(s Suite) DatasetQualityReport {
@@ -51,7 +71,7 @@ func CheckDatasetQuality(s Suite) DatasetQualityReport {
 
 	for _, c := range s.Cases {
 		rep.Categories[c.Category]++
-		h := normalizedInputKey(c.Input)
+		h := normalizedCaseInputKey(c)
 		splitKey := c.Split + "\x00" + h
 		inSplitByHash[splitKey] = append(inSplitByHash[splitKey], c.ID)
 

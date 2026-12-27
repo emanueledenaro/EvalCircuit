@@ -1,5 +1,16 @@
+export type Message = {
+  role: 'user' | 'assistant' | 'system' | string;
+  content: string;
+};
+
+export type ToolCall = {
+  name: string;
+  arguments?: Record<string, unknown>;
+};
+
 export type ReplayRecord = {
   output: unknown;
+  tool_calls?: ToolCall[];
   input_tokens?: number;
   output_tokens?: number;
   latency_ms?: number;
@@ -24,13 +35,30 @@ export type Variant = {
 
 export type Grader = {
   id: string;
-  type: 'exact' | 'field' | 'contains' | 'not_contains' | 'regex' | 'json_schema' | 'human' | 'judge' | string;
+  type:
+    | 'exact'
+    | 'field'
+    | 'contains'
+    | 'not_contains'
+    | 'regex'
+    | 'json_schema'
+    | 'human'
+    | 'judge'
+    | 'tool_calls'
+    | 'rag_groundedness'
+    | 'rag_context_recall'
+    | string;
   path?: string;
   value?: unknown;
   pattern?: string;
   schema?: Record<string, unknown>;
   rubric?: string;
   criteria?: string[];
+  threshold?: number;
+  max_tool_calls?: number;
+  ordered?: boolean;
+  required_tools?: string[];
+  forbidden_tools?: string[];
 };
 
 export type EvalCase = {
@@ -39,7 +67,10 @@ export type EvalCase = {
   category: string;
   critical?: boolean;
   input: unknown;
+  messages?: Message[];
+  context?: string[];
   expected: unknown;
+  expected_tools?: ToolCall[];
   graders?: Grader[];
   replay?: Record<string, ReplayRecord>;
 };
@@ -101,6 +132,8 @@ export type Trial = {
   error?: string;
   error_kind?: string;
   output_hash?: string;
+  tool_call_count?: number;
+  tool_calls?: ToolCall[];
   model_resolved?: string;
 };
 
@@ -151,12 +184,23 @@ export type Report = {
 
 export function detectDatasetWarnings(cases: EvalCase[], repeats: number, variants: Variant[]): string[] {
   const warnings: string[] = [];
-  const normalize = (v: unknown) =>
-    typeof v === 'string' ? v.trim().toLowerCase().replace(/\s+/g, ' ') : JSON.stringify(v);
+  const normalizeText = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const caseFingerprint = (c: EvalCase) => {
+    if (c.messages && c.messages.length > 0) {
+      return JSON.stringify({
+        input: c.input ?? null,
+        messages: c.messages.map((m) => ({
+          role: m.role.trim().toLowerCase(),
+          content: normalizeText(m.content),
+        })),
+      });
+    }
+    return typeof c.input === 'string' ? normalizeText(c.input) : JSON.stringify(c.input ?? null);
+  };
 
-  const devInputs = new Set(cases.filter((c) => c.split === 'dev').map((c) => normalize(c.input)));
+  const devInputs = new Set(cases.filter((c) => c.split === 'dev').map(caseFingerprint));
   const holdoutCases = cases.filter((c) => c.split === 'holdout');
-  const leakage = holdoutCases.filter((c) => devInputs.has(normalize(c.input)));
+  const leakage = holdoutCases.filter((c) => devInputs.has(caseFingerprint(c)));
   if (leakage.length > 0) {
     warnings.push(`Contaminazione dev/holdout rilevata su ${leakage.length} casi (${leakage.map((c) => c.id).join(', ')}).`);
   }
