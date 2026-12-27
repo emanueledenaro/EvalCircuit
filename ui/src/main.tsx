@@ -5,25 +5,23 @@ import './stylecircuit.css';
 import './style.css';
 import { lang, setLang, t } from './i18n';
 import { needsTerminal, Report, Suite } from './types';
-import { caseQuestion, casesIn, plural, Run, splitLabel } from './results';
+import { caseQuestion, casesIn, plural, reportName, Run, splitLabel } from './results';
 import { downloadJSON, FileButton, Icon, IconName, LanguagePicker, Message, Owl } from './ui';
 import { Overview } from './Overview';
 import { Review } from './Review';
 import { ScrollMap, ScrollMark } from './ScrollMap';
+import { applyLook } from './look';
+import { Help, Look } from './Dialogs';
+import { explainRefusal, refusedBefore, useSession, useStopped } from './server';
+import { dropResults, isReport, readResults, Results, writeResults } from './saved';
+import { NextSteps, spoil, TourCard, TOUR_PAGE, TourStep, Welcome } from './Tour';
+import { readSteps, Step, writeSteps } from './steps';
 import { Entry, Palette, SHORTCUT } from './Palette';
-import {
-  addressParam,
-  clock,
-  dropDraft,
-  readDraft,
-  setAddressParam,
-  SUITE_DRAFT,
-  writeDraft,
-} from './browser';
+import { addressParam, clock, dropDraft, readDraft, setAddressParam, SUITE_DRAFT, writeDraft } from './browser';
 import { LimitsStep } from './components/LimitsStep';
 import { DatasetStep } from './components/DatasetStep';
 import { MethodsStep } from './components/MethodsStep';
-import { CompareStep } from './components/CompareStep';
+import { accessLine, CompareStep } from './components/CompareStep';
 import { ReportStep } from './components/ReportStep';
 
 const PAGES = [
@@ -44,7 +42,11 @@ const GROUPS = [
 /** What a person looks for in a long page: its parts, what is open and the critical mistakes. */
 const MARKS: ScrollMark[] = [
   { selector: 'main h2, main h3.muted', kind: 'section' },
-  { selector: 'main .line[open] > summary', kind: 'here', name: (e) => e.querySelector('.question')?.textContent || '' },
+  {
+    selector: 'main .line[open] > summary',
+    kind: 'here',
+    name: (e) => e.querySelector('.question')?.textContent || '',
+  },
   { selector: 'main .mistake:has(.critical)', kind: 'fail', name: (e) => e.querySelector('h3')?.textContent || '' },
 ];
 
@@ -61,13 +63,23 @@ function isSuite(x: Suite): boolean {
   return x?.version === 1 && named(x.cases) && named(x.variants) && named(x.graders);
 }
 
-function isReport(x: Report): boolean {
-  return (
-    Array.isArray(x?.stats) &&
-    Array.isArray(x.trials) &&
-    x.trials.every((t) => Array.isArray(t?.grades) || t?.grades == null)
-  );
+const WELCOME = 'evalcircuit-welcome';
+/** Only on the first visit, and never where the browser cannot remember that it was seen. */
+function isFirstVisit(): boolean {
+  if (window.location.hash && window.location.hash !== '#panoramica') return false;
+  try {
+    if (window.localStorage.getItem(WELCOME)) return false;
+    window.localStorage.setItem(`${WELCOME}-try`, '1');
+    window.localStorage.removeItem(`${WELCOME}-try`);
+    return true;
+  } catch {
+    return false;
+  }
 }
+
+/** What the person was working on when the tour started. */
+type Work = Results & { suite: Suite; suiteDirty: boolean; isExample: boolean; split: string };
+type Tour = { step: TourStep; work: Work };
 
 const SPLITS = ['holdout', 'dev', 'all', 'live'];
 /** The group of cases in the address, if this test has any case in it. */
@@ -78,15 +90,16 @@ function splitFromAddress(suite: Suite): string | null {
 
 function App() {
   const [draft] = useState(() => readDraft<Suite>(SUITE_DRAFT, isSuite));
+  const [kept] = useState(() => readResults(draft?.data));
   const [page, setPage] = useState<PageID>(pageFromHash);
   const [language, setLanguage] = useState(lang);
   const [suite, setSuite] = useState<Suite | null>(draft?.data ?? null);
   const [isExample, setIsExample] = useState(!draft);
   const [split, setSplit] = useState(() => (draft && splitFromAddress(draft.data)) || 'holdout');
-  const [report, setReport] = useState<Report | null>(null);
+  const [report, setReport] = useState<Report | null>(kept.report);
   // The suite that produced the report, or null when the report was imported.
-  const [source, setSource] = useState<Suite | null>(null);
-  const [baseline, setBaseline] = useState<Run | null>(null);
+  const [source, setSource] = useState<Suite | null>(kept.source);
+  const [baseline, setBaseline] = useState<Run | null>(kept.baseline);
   // What to go back to when the person takes back an approval.
   const [beforeApproval, setBeforeApproval] = useState<Run | null>(null);
   const [authToken, setAuthToken] = useState('');
@@ -97,8 +110,22 @@ function App() {
   const [suiteDirty, setSuiteDirty] = useState(draft?.unsaved ?? false);
   // Once the example has been changed or run, it is the person's work: leave it alone.
   const [mine, setMine] = useState(Boolean(draft));
-  const [savedAt, setSavedAt] = useState<number | null>(draft?.at ?? null);
+  // Undefined until the browser has been asked, null when it refused.
+  const [savedAt, setSavedAt] = useState<number | null | undefined>(draft?.at);
+  const [resultsKept, setResultsKept] = useState(true);
   const [searching, setSearching] = useState(false);
+  const [dialog, setDialog] = useState<'look' | 'help' | null>(null);
+  const [welcome, setWelcome] = useState(() => !draft && isFirstVisit());
+  const [tour, showTour] = useState<Tour | null>(null);
+  // The address can change before React draws again, so what decides reads the tour from here.
+  const touring = useRef<Tour | null>(null);
+  const setTour = (next: Tour | null) => {
+    touring.current = next;
+    showTour(next);
+  };
+  const [steps, setSteps] = useState(readSteps);
+  const session = useSession(authToken);
+  const stopped = useStopped();
   // Goes up when the address asks for something inside a page, so that page opens it.
   const [visit, setVisit] = useState(0);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -131,10 +158,11 @@ function App() {
   }, [language]);
 
   const startOver = () => {
-    const before = { suite, suiteDirty, isExample, split };
+    const before = { suite, suiteDirty, isExample, split, report, source, baseline };
     dropDraft(SUITE_DRAFT);
+    dropResults();
     setMine(false);
-    setSavedAt(null);
+    setSavedAt(undefined);
     setIsExample(true);
     setSuiteDirty(false);
     setSplit('holdout');
@@ -151,6 +179,9 @@ function App() {
           setSuiteDirty(before.suiteDirty);
           setIsExample(before.isExample);
           setSplit(before.split);
+          setReport(before.report);
+          setSource(before.source);
+          setBaseline(before.baseline);
           setMine(true);
           setNotice(null);
         },
@@ -170,17 +201,26 @@ function App() {
   }, []);
 
   // Work is kept in this browser as it changes, so closing the page by mistake loses nothing.
+  // The tour works on a copy, which must never take its place.
   useEffect(() => {
-    if (!mine || !suite) return;
-    const keep = () => setSavedAt(writeDraft(SUITE_DRAFT, suite, suiteDirty));
-    const timer = setTimeout(keep, 400);
-    const leaving = () => writeDraft(SUITE_DRAFT, suite, suiteDirty);
-    window.addEventListener('pagehide', leaving);
+    if (!mine || !suite || tour) return;
+    const write = () => {
+      const at = writeDraft(SUITE_DRAFT, suite, suiteDirty);
+      // A result makes no sense without the test it belongs to.
+      if (at === null) dropResults();
+      return { at, results: at !== null && writeResults({ report, source, baseline }, suite) };
+    };
+    const timer = setTimeout(() => {
+      const done = write();
+      setSavedAt(done.at);
+      setResultsKept(done.results);
+    }, 400);
+    window.addEventListener('pagehide', write);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener('pagehide', leaving);
+      window.removeEventListener('pagehide', write);
     };
-  }, [mine, suite, suiteDirty]);
+  }, [mine, suite, suiteDirty, report, source, baseline, tour]);
 
   useEffect(() => {
     if (page === 'panoramica' || page === 'confronto') setAddressParam('gruppo', split === 'holdout' ? '' : split);
@@ -199,7 +239,9 @@ function App() {
 
   useEffect(() => {
     const onHash = () => {
-      setPage(pageFromHash());
+      const next = pageFromHash();
+      arrive.current(next);
+      setPage(next);
       if (window.location.hash.includes('?')) setVisit((n) => n + 1);
       setMenuOpen(false);
       setNotice(pending.current);
@@ -260,11 +302,91 @@ function App() {
     window.location.hash = id;
   };
 
+  const mark = (step: Step) => {
+    if (tour || steps.done.includes(step)) return;
+    const next = { ...steps, done: [...steps.done, step] };
+    setSteps(next);
+    writeSteps(next);
+  };
+
+  const closeWelcome = () => {
+    setWelcome(false);
+    try {
+      window.localStorage.setItem(WELCOME, String(Date.now()));
+    } catch {
+      // isFirstVisit already checked that this works.
+    }
+  };
+
+  const startTour = async () => {
+    closeWelcome();
+    if (!suite || busy) return;
+    const work = tour?.work ?? { suite, suiteDirty, isExample, split, report, source, baseline };
+    const example = await fetch(t('./example.json', './example.en.json'))
+      .then((r) => (r.ok ? (r.json() as Promise<Suite>) : null))
+      .catch(() => null);
+    if (!example) {
+      setNotice({
+        kind: 'error',
+        text: t('Il tour non si è aperto. Riprova tra poco.', 'The tour did not open. Try again in a moment.'),
+        action: { label: t('Riprova', 'Try again'), run: () => void startTour() },
+      });
+      return;
+    }
+    setTour({ step: 1, work });
+    setSuite(example);
+    setIsExample(true);
+    setSuiteDirty(false);
+    setSplit('holdout');
+    setReport(null);
+    setSource(null);
+    setBaseline(null);
+    go('panoramica');
+  };
+
+  /** Puts back the work of the person, exactly as it was. */
+  const leaveTour = () => {
+    if (!touring.current) return;
+    running.current?.abort('tour');
+    const { work } = touring.current;
+    setSuite(work.suite);
+    setSuiteDirty(work.suiteDirty);
+    setIsExample(work.isExample);
+    setSplit(work.split);
+    setReport(work.report);
+    setSource(work.source);
+    setBaseline(work.baseline);
+    setTour(null);
+  };
+  const endTour = (done: boolean) => {
+    leaveTour();
+    if (done) {
+      const next = { ...steps, open: true };
+      setSteps(next);
+      writeSteps(next);
+    }
+    go('panoramica');
+  };
+  // The listener of the address is made once, so it reaches the latest version of this through a ref.
+  const arrive = useRef<(page: PageID) => void>(() => {});
+  arrive.current = (next) => {
+    const tour = touring.current;
+    if (!tour || tour.step === 0 || next === TOUR_PAGE[tour.step]) return;
+    if (tour.step === 3 && next === 'confronto') setTour({ ...tour, step: 4 });
+    else leaveTour();
+  };
+
   const updateSuite = (patch: Partial<Suite>) => {
+    if (tour) {
+      leaveTour();
+      // The change was meant for the example. It must not land on a test of the person.
+      if (mine) return;
+    }
     setSuite((prev) => (prev ? { ...prev, ...patch } : prev));
     setSuiteDirty(true);
     setMine(true);
     setReport(null);
+    setSource(null);
     setNotice(null);
   };
 
@@ -288,6 +410,8 @@ function App() {
       });
       return;
     }
+    leaveTour();
+    mark('file');
     setSuite(data);
     setIsExample(false);
     setSplit(['holdout', 'dev', 'live'].find((s) => casesIn(data, s).length > 0) || 'holdout');
@@ -310,6 +434,8 @@ function App() {
       });
       return;
     }
+    leaveTour();
+    setMine(true);
     const clean = { ...data, trials: data.trials.map((t) => ({ ...t, grades: t.grades || [] })) };
     if (as === 'baseline') {
       setBaseline({ report: clean, suite: null });
@@ -337,17 +463,38 @@ function App() {
     if (!report) return;
     setBeforeApproval(baseline);
     setBaseline({ report, suite: source });
+    if (tour && suite) {
+      setSuite(spoil(suite));
+      setTour({ ...tour, step: 3 });
+    }
+  };
+  const undoApprove = () => {
+    setBaseline(beforeApproval);
+    if (tour) setTour({ ...tour, step: 2 });
   };
 
   const runTest = async (): Promise<boolean> => {
     if (!suite) return false;
-    const failed = (text: string, action?: Notice['action']) =>
+    const inTour = tour !== null;
+    const failed = (text: string, action?: Notice['action'], title?: string) => {
+      leaveTour();
       setNotice({
         kind: 'error',
-        title: t('Il test non è partito', 'The test did not start'),
+        title: title || t('Il test non è partito', 'The test did not start'),
         text,
-        action: action || { label: t('Riprova', 'Try again'), run: () => void runTest() },
+        action: action || { label: t('Riprova', 'Try again'), run: () => void (inTour ? startTour() : runTest()) },
       });
+    };
+    const body = JSON.stringify({ suite, split, ...(baseline ? { baseline: baseline.report } : {}) });
+    const refused = refusedBefore(suite, body);
+    if (refused) {
+      failed(
+        refused,
+        { label: t('Salva file', 'Save file'), run: saveSuite },
+        t('Test troppo grande per il pannello', 'Test too large for the panel'),
+      );
+      return false;
+    }
     const startedFrom = pageFromHash();
     const control = new AbortController();
     running.current = control;
@@ -361,16 +508,21 @@ function App() {
           'Content-Type': 'application/json',
           ...(authToken.trim() ? { Authorization: `Bearer ${authToken.trim()}` } : {}),
         },
-        body: JSON.stringify({ suite, split, ...(baseline ? { baseline: baseline.report } : {}) }),
+        body,
       });
       if (!res.ok) {
         const why = (await res.text()).trim();
         if (res.status === 401) {
           failed(
-            t(
-              'Questo server chiede un token di accesso. Scrivilo in Confronto e riprova.',
-              'This server asks for an access token. Enter it in Compare and try again.',
-            ),
+            authToken.trim()
+              ? t(
+                  'Il server non riconosce il token. Controllalo in Confronto e riprova.',
+                  'The server does not know this token. Check it in Compare and try again.',
+                )
+              : t(
+                  'Questo server chiede un token di accesso. Scrivilo in Confronto e riprova.',
+                  'This server asks for an access token. Enter it in Compare and try again.',
+                ),
             {
               label: t('Vai a Confronto', 'Go to Compare'),
               run: () => go('confronto'),
@@ -388,17 +540,19 @@ function App() {
             },
           );
         } else {
-          failed(
-            t(`EvalCircuit ha rifiutato il file. Motivo: ${why}`, `EvalCircuit rejected the file. Reason: ${why}`),
-          );
+          failed(explainRefusal(res.status, why, suite));
         }
         return false;
       }
       setReport((await res.json()) as Report);
       setSource(suite);
+      const now = touring.current;
+      if (now) setTour({ ...now, step: now.step === 4 ? 5 : 2 });
+      else setMine(true);
       go(baseline && startedFrom === 'confronto' ? 'confronto' : 'report');
       return true;
     } catch {
+      if (control.signal.reason === 'tour') return false;
       if (control.signal.aborted)
         setNotice({
           kind: 'ok',
@@ -418,6 +572,21 @@ function App() {
     }
   };
 
+  const stoppedBar = (
+    <div role="status">
+      {stopped && notice?.kind !== 'error' && (
+        <Message kind="warning">
+          <p>
+            <strong>{t('EvalCircuit si è fermato.', 'EvalCircuit has stopped.')}</strong>{' '}
+            {t(
+              'Riavvialo dal terminale con "evalcircuit serve". Quello che hai fatto resta qui.',
+              'Start it again from the terminal with "evalcircuit serve". Your work stays here.',
+            )}
+          </p>
+        </Message>
+      )}
+    </div>
+  );
   const noticeBar = (
     <div role={notice?.kind === 'error' ? 'alert' : 'status'}>
       {notice && (
@@ -436,7 +605,7 @@ function App() {
   if (!suite) {
     return (
       <main className="start">
-        <img src="/logo.png" alt="EvalCircuit" width="420" height="60" />
+        <img src="/evalcircuit.png" alt="EvalCircuit" width="1029" height="137" />
         {notice ? (
           <>
             {noticeBar}
@@ -461,15 +630,14 @@ function App() {
     <div className="field" role="group" aria-label={t('Casi da provare', 'Cases to run')}>
       <span>{t('Casi da provare', 'Cases to run')}</span>
       <div className="segments">
-        {SPLITS.filter((s) => s !== 'live' || casesIn(suite, s).length > 0)
-          .map((s) => {
-            const n = casesIn(suite, s).length;
-            return (
-              <button key={s} aria-pressed={split === s} disabled={busy || n === 0} onClick={() => setSplit(s)}>
-                {s === 'all' ? t('Tutti', 'All') : splitLabel(s)} <span>{n}</span>
-              </button>
-            );
-          })}
+        {SPLITS.filter((s) => s !== 'live' || casesIn(suite, s).length > 0).map((s) => {
+          const n = casesIn(suite, s).length;
+          return (
+            <button key={s} aria-pressed={split === s} disabled={busy || n === 0} onClick={() => setSplit(s)}>
+              {s === 'all' ? t('Tutti', 'All') : splitLabel(s)} <span>{n}</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -503,12 +671,9 @@ function App() {
       <button onClick={() => running.current?.abort()}>{t('Ferma test', 'Stop test')}</button>
     </section>
   );
-  const removed = (what: string, undo: () => void) =>
-    setNotice({
-      kind: 'ok',
-      text: t(`Hai rimosso ${what}.`, `You removed ${what}.`),
-      action: { label: t('Annulla', 'Undo'), run: () => (undo(), setNotice(null)) },
-    });
+  const changed = (text: string, undo: () => void) =>
+    setNotice({ kind: 'ok', text, action: { label: t('Annulla', 'Undo'), run: () => (undo(), setNotice(null)) } });
+  const removed = (what: string, undo: () => void) => changed(t(`Hai rimosso ${what}.`, `You removed ${what}.`), undo);
 
   const views: Record<Exclude<PageID, 'revisione'>, () => ReactNode> = {
     panoramica: () => (
@@ -516,8 +681,22 @@ function App() {
         suite={suite}
         split={split}
         report={report}
-        isExample={isExample}
+        isExample={isExample && !tour}
         runControls={runControls}
+        nextSteps={
+          steps.open &&
+          !tour && (
+            <NextSteps
+              steps={steps}
+              onFile={() => filePicker.current?.click()}
+              onClose={() => {
+                const next = { ...steps, open: false };
+                setSteps(next);
+                writeSteps(next);
+              }}
+            />
+          )
+        }
         onOpen={openSuite}
         onUpdate={updateSuite}
         onSave={saveSuite}
@@ -525,12 +704,21 @@ function App() {
       />
     ),
     casi: () => (
-      <DatasetStep key={visit} suite={suite} onChange={(cases) => updateSuite({ cases })} onRemoved={removed} onOpen={openSuite} />
+      <DatasetStep
+        key={visit}
+        suite={suite}
+        onChange={(cases) => updateSuite({ cases })}
+        onRemoved={removed}
+        onChanged={changed}
+        onAdded={() => mark('case')}
+        onOpen={openSuite}
+      />
     ),
     varianti: () => <MethodsStep key={visit} suite={suite} onUpdate={updateSuite} onRemoved={removed} />,
-    requisiti: () => <LimitsStep suite={suite} onUpdate={updateSuite} />,
+    requisiti: () => <LimitsStep suite={suite} onUpdate={(patch) => (mark('limits'), updateSuite(patch))} />,
     report: () => (
       <ReportStep
+        key={visit}
         suite={suite}
         source={source}
         report={report}
@@ -538,9 +726,10 @@ function App() {
         onRun={() => void runTest()}
         busy={busy}
         onApprove={approve}
-        onUndoApprove={() => setBaseline(beforeApproval)}
+        onUndoApprove={undoApprove}
+        onCommand={() => mark('ci')}
         onOpen={(f) => openReport(f, 'report')}
-        onDownload={() => downloadJSON('report.json', report)}
+        onDownload={() => report && downloadJSON(`${reportName(report)}.json`, report)}
       />
     ),
     confronto: () => (
@@ -550,6 +739,7 @@ function App() {
         busy={busy}
         onRun={() => void runTest()}
         authToken={authToken}
+        session={session}
         inTerminal={inTerminal}
         runControls={runControls}
         onToken={setAuthToken}
@@ -582,8 +772,12 @@ function App() {
       : [{ label: t('Esegui test', 'Run test'), icon: 'report' as const, run: () => void runTest() }]),
     { label: t('Apri file', 'Open file'), icon: 'up' as const, run: () => filePicker.current?.click() },
     { label: t('Salva file', 'Save file'), icon: 'down' as const, run: saveSuite },
+    { label: t('Aspetto', 'Appearance'), icon: 'look' as const, run: () => setDialog('look') },
+    { label: t('Fai il tour', 'Take the tour'), icon: 'help' as const, run: () => void startTour() },
+    { label: t('Aiuto', 'Help'), icon: 'help' as const, run: () => setDialog('help') },
   ].map((c) => ({ ...c, group: t('Comandi', 'Commands') }));
-  const records: Entry[] = [
+  // With thousands of cases this list costs time, so it is made only while someone is searching.
+  const records = (): Entry[] => [
     ...suite.cases.map((c) => ({
       group: t('Casi', 'Cases'),
       label: c.id,
@@ -606,11 +800,17 @@ function App() {
     })),
   ];
 
+  const access = accessLine(session);
+
   return (
     <div className="shell">
+      {welcome && <Welcome languages={languages} onStart={() => void startTour()} onSkip={closeWelcome} />}
+      {tour && tour.step > 0 && <TourCard step={tour.step as Exclude<TourStep, 0>} busy={busy} onEnd={endTour} />}
+      {dialog === 'look' && <Look onClose={() => setDialog(null)} />}
+      {dialog === 'help' && <Help onClose={() => setDialog(null)} onTour={() => void startTour()} />}
       {searching && (
         <Palette
-          entries={[...places, ...commands, ...records]}
+          entries={[...places, ...commands, ...records()]}
           first={places.length + commands.length}
           onClose={() => setSearching(false)}
         />
@@ -633,7 +833,7 @@ function App() {
       {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
       <aside className={menuOpen ? 'open' : undefined}>
         <div className="brand">
-          <img src="/logo.png" alt="EvalCircuit" width="420" height="60" />
+          <img src="/evalcircuit.png" alt="EvalCircuit" width="1029" height="137" />
           <button
             ref={menuButton}
             className="toggle"
@@ -693,18 +893,31 @@ function App() {
               {t('Salva file', 'Save file')}
               {suiteDirty && <span className="dot" title={unsaved} role="img" aria-label={unsaved} />}
             </button>
-            {mine && (
+            {mine && savedAt !== undefined && (
               <small>
                 {savedAt
                   ? t(`Bozza salvata qui alle ${clock(savedAt)}`, `Draft saved here at ${clock(savedAt)}`)
                   : t('Bozza non salvata: usa Salva file', 'Draft not saved: use Save file')}
+                {savedAt && !resultsKept && t('. Report troppo grande: scaricalo', '. Report too large: download it')}
               </small>
             )}
+            {access && <small className={session === 'refused' ? 'bad' : undefined}>{access}</small>}
+          </div>
+          <div className="extras">
+            <button onClick={() => (setMenuOpen(false), setDialog('look'))}>
+              <Icon name="look" />
+              {t('Aspetto', 'Appearance')}
+            </button>
+            <button onClick={() => (setMenuOpen(false), setDialog('help'))}>
+              <Icon name="help" />
+              {t('Aiuto', 'Help')}
+            </button>
           </div>
         </div>
         {languages}
       </aside>
       <main ref={main} id="contenuto" tabIndex={-1} inert={menuOpen}>
+        {stoppedBar}
         {noticeBar}
         {page !== 'revisione' && progress}
         {page !== 'revisione' && views[page]()}
@@ -717,4 +930,5 @@ function App() {
   );
 }
 
+applyLook();
 createRoot(document.getElementById('root')!).render(<App />);

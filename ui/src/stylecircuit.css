@@ -1,4 +1,4 @@
-/* StyleCircuit 0.1.0, tokens for the light theme. Copied from the library: change them there. */
+/* StyleCircuit 0.1.0, colours for both themes. Copied from the library: change them there. */
 :root {
   --sc-1: 4px;
   --sc-2: 8px;
@@ -14,6 +14,7 @@
 }
 :root,
 [data-theme='light'] {
+  color-scheme: light;
   --sc-brand: #ffd204;
   --sc-brand-hover: #ffe46b;
   --sc-on-brand: #0d0d0d;
@@ -38,6 +39,65 @@
   --sc-fail: #a92c1b;
   --sc-fail-soft: #fcebe7;
   --sc-fail-fill: #a92c1b;
+}
+/* Paper is always white, so the dark theme stays on the screen. */
+@media screen {
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --sc-brand: #ffd204;
+    --sc-brand-hover: #ffe46b;
+    --sc-on-brand: #0d0d0d;
+    --sc-shell: #0a0a09;
+    --sc-shell-soft: #2e2e2c;
+    --sc-shell-line: #3a3a36;
+    --sc-on-shell: #f4f4ef;
+    --sc-on-shell-muted: #c4c5be;
+    --sc-ground: #151514;
+    --sc-surface: #1f1f1d;
+    --sc-surface-soft: #2c2c29;
+    --sc-ink: #ecece6;
+    --sc-on-ink: #141413;
+    --sc-muted: #b0b1a9;
+    --sc-line: #3a3a36;
+    --sc-hair: #30302d;
+    --sc-edge: #85867e;
+    --sc-track: #3d3d39;
+    --sc-message: #3b3308;
+    --sc-pass: #7bd3a4;
+    --sc-pass-soft: #17301f;
+    --sc-fail: #ffa08e;
+    --sc-fail-soft: #3d1912;
+    --sc-fail-fill: #a92c1b;
+  }
+  @media (prefers-color-scheme: dark) {
+    [data-theme='auto'] {
+      color-scheme: dark;
+      --sc-brand: #ffd204;
+      --sc-brand-hover: #ffe46b;
+      --sc-on-brand: #0d0d0d;
+      --sc-shell: #0a0a09;
+      --sc-shell-soft: #2e2e2c;
+      --sc-shell-line: #3a3a36;
+      --sc-on-shell: #f4f4ef;
+      --sc-on-shell-muted: #c4c5be;
+      --sc-ground: #151514;
+      --sc-surface: #1f1f1d;
+      --sc-surface-soft: #2c2c29;
+      --sc-ink: #ecece6;
+      --sc-on-ink: #141413;
+      --sc-muted: #b0b1a9;
+      --sc-line: #3a3a36;
+      --sc-hair: #30302d;
+      --sc-edge: #85867e;
+      --sc-track: #3d3d39;
+      --sc-message: #3b3308;
+      --sc-pass: #7bd3a4;
+      --sc-pass-soft: #17301f;
+      --sc-fail: #ffa08e;
+      --sc-fail-soft: #3d1912;
+      --sc-fail-fill: #a92c1b;
+    }
+  }
 }
 
 /* Scroll map: the page's scrollbar, with what is on the page drawn on it. */

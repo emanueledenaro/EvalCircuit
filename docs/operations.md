@@ -68,6 +68,9 @@ admin can also run evaluations.
 ./evalcircuit serve --listen 127.0.0.1:8080 --ui ui/dist --rbac-config rbac.json --audit-log audit.jsonl
 ```
 
+The panel shows the role of the token in use. It reads it from
+`GET /api/session`, which gives a role only to a valid token.
+
 Tokens need at least 16 characters. Create one with `openssl rand -hex 32`.
 
 The server speaks plain HTTP. To reach it from other computers, put a

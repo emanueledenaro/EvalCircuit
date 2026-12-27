@@ -2,7 +2,7 @@ import { ReactNode, useState } from 'react';
 import { number, t } from './i18n';
 import { buildRunCommand, EvalCase, needsTerminal, Report, Suite } from './types';
 import { casesIn, caseQuestion, describeVerdict, plural, splitLabel } from './results';
-import { FileButton, Icon, Message, Owl } from './ui';
+import { BLOCK, FileButton, Icon, Message, MoreRows, Owl } from './ui';
 import { Command, SuiteCommand } from './components/Command';
 
 type Props = {
@@ -11,6 +11,7 @@ type Props = {
   report: Report | null;
   isExample: boolean;
   runControls: ReactNode;
+  nextSteps: ReactNode;
   onOpen: (file: File) => void;
   onUpdate: (patch: Partial<Suite>) => void;
   onSave: () => void;
@@ -57,8 +58,8 @@ function requirements(suite: Suite, split: string): [string, string][] {
 }
 
 function CaseTable({ cases, excluded }: { cases: EvalCase[]; excluded?: boolean }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? cases : cases.slice(0, SHORT_LIST);
+  const [limit, setLimit] = useState(SHORT_LIST);
+  const shown = cases.slice(0, limit);
   return (
     <div className={excluded ? 'rows excluded' : 'rows'}>
       {shown.map((c, i) => (
@@ -73,11 +74,10 @@ function CaseTable({ cases, excluded }: { cases: EvalCase[]; excluded?: boolean 
           </span>
         </div>
       ))}
-      {cases.length > SHORT_LIST && (
-        <button className="more-rows" onClick={() => setAll(!all)}>
-          {all
-            ? t('Mostra meno', 'Show fewer')
-            : t(`Mostra tutti i ${cases.length} casi`, `Show all ${cases.length} cases`)}
+      <MoreRows hidden={cases.length - limit} onMore={() => setLimit(limit + BLOCK)} />
+      {limit > SHORT_LIST && cases.length > SHORT_LIST && cases.length <= limit && (
+        <button className="more-rows" onClick={() => setLimit(SHORT_LIST)}>
+          {t('Mostra meno', 'Show fewer')}
         </button>
       )}
     </div>
@@ -166,7 +166,8 @@ export function Overview(props: Props) {
   const { suite, split, report, isExample, runControls, onOpen, onUpdate } = props;
   const [editing, setEditing] = useState(false);
   const included = casesIn(suite, split);
-  const excluded = suite.cases.filter((c) => !included.includes(c));
+  const used = new Set(included);
+  const excluded = suite.cases.filter((c) => !used.has(c));
   const verdict = report && describeVerdict(report);
   const blocked = report ? report.stats.filter((s) => !s.passed).map((s) => s.variant) : [];
   const tested = report ? new Set(report.trials.map((x) => x.case)).size : 0;
@@ -194,7 +195,7 @@ export function Overview(props: Props) {
             </label>
           </div>
           <div className="actions">
-            <button className="primary">{t('Conferma', 'Confirm')}</button>
+            <button className="primary">{t('Salva nome e obiettivo', 'Save name and goal')}</button>
             <button type="button" onClick={() => setEditing(false)}>
               {t('Annulla', 'Cancel')}
             </button>
@@ -220,14 +221,13 @@ export function Overview(props: Props) {
         </div>
       )}
 
+      {props.nextSteps}
+
       {isExample && !report && !needsTerminal(suite) && (
         <Message kind="info" action={<FileButton label={t('Apri file', 'Open file')} onFile={onOpen} />}>
           <p>
             <strong>{t('Questo è un esempio.', 'This is an example.')}</strong>{' '}
-            {t(
-              'Premi Esegui test oppure apri il tuo file.',
-              'Press Run test, or open your own file.',
-            )}
+            {t('Premi Esegui test oppure apri il tuo file.', 'Press Run test, or open your own file.')}
           </p>
         </Message>
       )}

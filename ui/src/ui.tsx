@@ -1,5 +1,5 @@
 import { KeyboardEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { Lang, lang, t } from './i18n';
+import { Lang, lang, number, t } from './i18n';
 
 const PATHS = {
   overview: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -19,6 +19,9 @@ const PATHS = {
   search: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13M15.5 15.5 21 21',
   trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5',
   menu: 'M4 7h16M4 12h16M4 17h16',
+  copy: 'M9 9h11v11H9zM15 9V4H4v11h5',
+  look: 'M12 4a8 8 0 1 0 0 16zM12 4a8 8 0 0 1 0 16',
+  help: 'M8.5 9a3.5 3.5 0 1 1 5 3.2c-1 .5-1.5 1.1-1.5 2.3M12 18.5v.5',
 };
 export type IconName = keyof typeof PATHS;
 
@@ -229,11 +232,60 @@ export function Empty({ title, children, actions }: { title: string; children: R
   );
 }
 
+/** Copies a text and says so for a moment on the button that was pressed. */
+export function useCopy() {
+  const [state, setState] = useState<'idle' | 'ok' | 'failed'>('idle');
+  const timer = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setState('ok');
+    } catch {
+      setState('failed');
+    }
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState('idle'), 2500);
+  };
+  return [state, copy] as const;
+}
+
+/** How many rows a long list adds at a time. Drawing thousands at once stops the page for seconds. */
+export const BLOCK = 100;
+
+export function MoreRows({ hidden, step = BLOCK, onMore }: { hidden: number; step?: number; onMore: () => void }) {
+  if (hidden <= 0) return null;
+  const next = Math.min(step, hidden);
+  return (
+    <>
+      <button className="more-rows" onClick={onMore}>
+        {next === hidden
+          ? t(`Mostra ${next === 1 ? "l'ultimo" : `gli ultimi ${next}`}`, `Show the last ${next === 1 ? 'one' : next}`)
+          : t(`Mostra altri ${next} di ${number(hidden)}`, `Show ${next} more of ${number(hidden)}`)}
+      </button>
+      <p className="printonly">{t(`Altri ${number(hidden)} non stampati.`, `${number(hidden)} more not printed.`)}</p>
+    </>
+  );
+}
+
+/** A long list of cards, a few at a time. */
+export function Cards<T>({ items, children }: { items: T[]; children: (item: T) => ReactNode }) {
+  const step = 50;
+  const [limit, setLimit] = useState(step);
+  return (
+    <>
+      {items.slice(0, limit).map(children)}
+      <MoreRows hidden={items.length - limit} step={step} onMore={() => setLimit(limit + step)} />
+    </>
+  );
+}
+
 const NAME = /^[a-zA-Z0-9._:-]{1,128}$/;
 
 /** A name used as a key by the engine. A wrong one stays on screen but never reaches the test. */
 export function NameField(props: { label: string; value: string; taken: string[]; onChange: (value: string) => void }) {
   const [text, setText] = useState(props.value);
+  const [copied, copy] = useCopy();
   const id = useId();
   const problem = (name: string) => {
     if (name === '') return t('Scrivi un nome.', 'Write a name.');
@@ -247,24 +299,43 @@ export function NameField(props: { label: string; value: string; taken: string[]
     return '';
   };
   const error = problem(text);
+  const input = `${id}-input`;
   return (
-    <label className="field">
-      {props.label}
-      <input
-        value={text}
-        aria-invalid={error !== ''}
-        aria-describedby={error ? id : undefined}
-        onChange={(e) => {
-          setText(e.target.value);
-          if (!problem(e.target.value)) props.onChange(e.target.value);
-        }}
-      />
+    <div className="field">
+      <label htmlFor={input}>{props.label}</label>
+      <span className="number">
+        <input
+          id={input}
+          value={text}
+          aria-invalid={error !== ''}
+          aria-describedby={error ? id : undefined}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (!problem(e.target.value)) props.onChange(e.target.value);
+          }}
+        />
+        <span>
+          <button
+            type="button"
+            className="alone"
+            aria-label={t('Copia il nome', 'Copy the name')}
+            title={t('Copia', 'Copy')}
+            onClick={() => copy(props.value)}
+          >
+            <Icon name={copied === 'ok' ? 'review' : 'copy'} />
+          </button>
+        </span>
+      </span>
+      <small role="status">
+        {copied === 'ok' && t('Copiato', 'Copied')}
+        {copied === 'failed' && t('Copia non riuscita: seleziona il testo.', 'Copy failed: select the text.')}
+      </small>
       {error && (
         <small id={id} className="fail">
           {error} {t(`Per ora resta "${props.value}".`, `Keeping "${props.value}" for now.`)}
         </small>
       )}
-    </label>
+    </div>
   );
 }
 
@@ -323,13 +394,7 @@ export function NumberField(props: NumberProps) {
     : hint;
   // The arrow keys do the same as the buttons, so these stay out of the way of Tab and screen readers.
   const stepper = (by: 1 | -1, off: boolean) => (
-    <button
-      type="button"
-      tabIndex={-1}
-      disabled={off}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={() => move(by)}
-    >
+    <button type="button" tabIndex={-1} disabled={off} onMouseDown={(e) => e.preventDefault()} onClick={() => move(by)}>
       <Icon name={by === 1 ? 'plus' : 'minus'} />
     </button>
   );

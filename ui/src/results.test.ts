@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { outputHash, buildLabels } from './reviews';
-import { casesNeeded, changedCases, describeVerdict, reportCSV } from './results';
+import { casesNeeded, changedCases, describeVerdict, reportCSV, reportName } from './results';
+import { pack, unpack } from './saved';
 import { score } from './search';
 import { Report, Stat, Suite, Trial } from './types';
 
@@ -156,4 +157,27 @@ describe('CSV', () => {
     expect(lines[2]).toContain('"b,""c"""');
     expect(lines[2]).toContain("'-2");
   });
+});
+
+it('names a report after its test and day, whatever the test is called', () => {
+  const named = (suite: string, timestamp?: string) => reportName({ suite, timestamp } as Report);
+  expect(named('Ordini PDF: perché?', '2026-12-27T10:00:00')).toBe('report-ordini-pdf-perche-2026-12-27');
+  expect(named('../../etc', undefined)).toBe('report-etc');
+  expect(named('测试', 'x')).toBe('report');
+});
+
+it('results saved next to the draft come back whole', () => {
+  const draft = { name: 'ora' } as Suite;
+  const older = { name: 'prima' } as Suite;
+  const report = { stats: [], trials: [] } as unknown as Report;
+  for (const results of [
+    { report, source: draft, baseline: { report, suite: draft } },
+    { report: null, source: null, baseline: { report, suite: older } },
+    { report, source: null, baseline: null },
+  ]) {
+    const back = unpack(JSON.parse(JSON.stringify(pack(results, draft))), draft);
+    expect(back).toEqual(results);
+    // The panel tells an approved report by identity.
+    if (results.baseline?.report === results.report) expect(back.baseline!.report).toBe(back.report);
+  }
 });

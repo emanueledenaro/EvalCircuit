@@ -2,9 +2,17 @@ import { useEffect, useState } from 'react';
 import { t } from './i18n';
 import { clock, readDraft, REVIEW_DRAFT, writeDraft } from './browser';
 import { Report } from './types';
-import { buildLabels, gradersIn, HumanVerdict, isReviewFile, LabelExport, parseReviewFile, ReviewFile } from './reviews';
+import {
+  buildLabels,
+  gradersIn,
+  HumanVerdict,
+  isReviewFile,
+  LabelExport,
+  parseReviewFile,
+  ReviewFile,
+} from './reviews';
 import { plural } from './results';
-import { downloadJSON, Empty, FileButton, Icon, Pick } from './ui';
+import { downloadJSON, Empty, FileButton, Icon, Message, Pick } from './ui';
 
 type Props = { active: boolean; onDirty: (dirty: boolean) => void };
 
@@ -13,14 +21,14 @@ export function Review({ active, onDirty }: Props) {
   const [draft] = useState(() => readDraft<ReviewFile>(REVIEW_DRAFT, isReviewFile));
   const [data, setData] = useState<ReviewFile | null>(draft?.data ?? null);
   const [savedAt, setSavedAt] = useState<number | null>(draft?.at ?? null);
-  const [index, setIndex] = useState(() =>
-    Math.max(0, draft?.data.casi.findIndex((c) => !c.verdetto_umano) ?? 0),
-  );
+  const [index, setIndex] = useState(() => Math.max(0, draft?.data.casi.findIndex((c) => !c.verdetto_umano) ?? 0));
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(draft?.unsaved ?? false);
   const [saved, setSaved] = useState(false);
   // The last screen, shown once every case has a verdict.
   const [atEnd, setAtEnd] = useState(false);
+  // Verdicts replaced by another file before they were saved to one.
+  const [replaced, setReplaced] = useState<{ data: ReviewFile; index: number; atEnd: boolean } | null>(null);
 
   // Leaving the page is a risk only when the browser could not keep a copy.
   useEffect(() => onDirty(dirty && savedAt === null), [dirty, savedAt, onDirty]);
@@ -63,19 +71,9 @@ export function Review({ active, onDirty }: Props) {
   });
 
   const open = async (file: File) => {
-    if (
-      dirty &&
-      !window.confirm(
-        t(
-          'Hai voti non salvati. Aprendo un altro file li perdi. Continuare?',
-          'You have unsaved verdicts. Opening another file loses them. Continue?',
-        ),
-      )
-    ) {
-      return;
-    }
     try {
       const next = parseReviewFile(await file.text());
+      setReplaced(dirty && data ? { data, index, atEnd } : null);
       setData(next);
       const first = next.casi.findIndex((c) => !c.verdetto_umano);
       setIndex(first < 0 ? 0 : first);
@@ -98,6 +96,35 @@ export function Review({ active, onDirty }: Props) {
     setDirty(false);
     setSaved(true);
   };
+
+  const undo = replaced && (
+    <Message
+      kind="warning"
+      role="status"
+      onClose={() => setReplaced(null)}
+      action={
+        <button
+          onClick={() => {
+            setData(replaced.data);
+            setIndex(replaced.index);
+            setAtEnd(replaced.atEnd);
+            setDirty(true);
+            setSaved(false);
+            setReplaced(null);
+          }}
+        >
+          {t('Annulla', 'Undo')}
+        </button>
+      }
+    >
+      <p>
+        {t(
+          'Hai aperto un altro file. I voti di prima non erano salvati: con Annulla li ritrovi.',
+          'You opened another file. The earlier verdicts were not saved: Undo brings them back.',
+        )}
+      </p>
+    </Message>
+  );
 
   if (!data || !current) {
     return (
@@ -149,6 +176,7 @@ export function Review({ active, onDirty }: Props) {
   if (complete && atEnd) {
     return (
       <>
+        {undo}
         <div className="top">
           <div>
             <h1>{t('Revisione umana', 'Human review')}</h1>
@@ -198,12 +226,15 @@ export function Review({ active, onDirty }: Props) {
   const following = nextOpen();
   return (
     <>
+      {undo}
       <div className="top">
         <div>
           <h1>{t('Revisione umana', 'Human review')}</h1>
           <p className="lead">
             <span aria-live="polite">{counter}</span>
-            {dirty && savedAt && t(`. Copia in questo browser delle ${clock(savedAt)}`, `. Copy in this browser from ${clock(savedAt)}`)}
+            {dirty &&
+              savedAt &&
+              t(`. Copia in questo browser delle ${clock(savedAt)}`, `. Copy in this browser from ${clock(savedAt)}`)}
           </p>
         </div>
         <div className="actions">

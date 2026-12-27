@@ -12,8 +12,10 @@ import {
   splitLabel,
   whyBlocked,
   reportCSV,
+  reportName,
 } from '../results';
-import { download, Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
+import { addressParam } from '../browser';
+import { Cards, download, Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
 import { SuiteCommand } from './Command';
 
 type Props = {
@@ -28,6 +30,8 @@ type Props = {
   onUndoApprove: () => void;
   onOpen: (file: File) => void;
   onDownload: () => void;
+  /** The person took the command that blocks releases. */
+  onCommand: () => void;
 };
 
 function Mistake({ item }: { item: FailedCase }) {
@@ -106,8 +110,21 @@ function Approval({ approved, onApprove, onUndo }: { approved: boolean; onApprov
 }
 
 export function ReportStep(props: Props) {
-  const { suite, source, report, approved, busy, onRun, onApprove, onUndoApprove, onOpen, onDownload } = props;
+  const { suite, source, report, approved, busy, onRun, onApprove, onUndoApprove, onOpen, onDownload, onCommand } =
+    props;
   const inTerminal = needsTerminal(suite);
+  const automatic = (
+    <details className="panel more noprint" open={addressParam('comando') === 'ci'}>
+      <summary>{t('Blocca i rilasci in automatico', 'Block releases automatically')}</summary>
+      <p className="muted">
+        {t(
+          "Usa questo comando nella tua CI per confrontare ogni modifica con il report approvato. Sostituisci le parti tra parentesi angolari. Le chiavi restano nelle variabili d'ambiente.",
+          'Use this command in your CI to compare every change with the approved report. Replace the parts in angle brackets. Keys stay in environment variables.',
+        )}
+      </p>
+      <SuiteCommand suite={suite} text={buildHandoffCommand(suite)} onCopied={onCommand} />
+    </details>
+  );
   if (!report) {
     return (
       <>
@@ -149,6 +166,7 @@ export function ReportStep(props: Props) {
                 'Run the test, or open a report created from the terminal.',
               )}
         </Empty>
+        {automatic}
       </>
     );
   }
@@ -217,7 +235,7 @@ export function ReportStep(props: Props) {
           </h2>
           <button
             className="quiet noprint"
-            onClick={() => download('report.csv', reportCSV(report), 'text/csv;charset=utf-8')}
+            onClick={() => download(`${reportName(report)}.csv`, reportCSV(report), 'text/csv;charset=utf-8')}
           >
             <Icon name="down" />
             {t('Scarica CSV', 'Download CSV')}
@@ -315,9 +333,7 @@ export function ReportStep(props: Props) {
               <h2>{t(`Dove sbaglia ${s.variant}`, `Where ${s.variant} fails`)}</h2>
               <p className="muted">{t(plural(items.length, 'caso', 'casi'), plural(items.length, 'case', 'cases'))}</p>
             </div>
-            {items.map((item) => (
-              <Mistake key={item.id} item={item} />
-            ))}
+            <Cards items={items}>{(item) => <Mistake key={item.id} item={item} />}</Cards>
           </section>
         );
       })}
@@ -371,16 +387,7 @@ export function ReportStep(props: Props) {
         </dl>
       </details>
 
-      <details className="panel more noprint">
-        <summary>{t('Blocca i rilasci in automatico', 'Block releases automatically')}</summary>
-        <p className="muted">
-          {t(
-            "Usa questo comando nella tua CI per confrontare ogni modifica con il report approvato. Sostituisci le parti tra parentesi angolari. Le chiavi restano nelle variabili d'ambiente.",
-            'Use this command in your CI to compare every change with the approved report. Replace the parts in angle brackets. Keys stay in environment variables.',
-          )}
-        </p>
-        <SuiteCommand suite={suite} text={buildHandoffCommand(suite)} />
-      </details>
+      {automatic}
     </>
   );
 }
