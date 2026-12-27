@@ -1,11 +1,11 @@
 FROM node:22-alpine AS ui
 WORKDIR /app/ui
 COPY ui/package*.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 COPY ui/ .
 RUN npm run build
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
@@ -14,11 +14,12 @@ COPY internal/ internal/
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /evalcircuit ./cmd/evalcircuit
 
 FROM alpine:3.22
-RUN adduser -D -u 10001 eval
+RUN apk add --no-cache ca-certificates && adduser -D -u 10001 eval
 WORKDIR /app
 COPY --from=build /evalcircuit /usr/local/bin/evalcircuit
 COPY --from=ui /app/ui/dist /app/ui/dist
 COPY examples/ /app/examples/
 USER eval
+EXPOSE 8080
 ENTRYPOINT ["evalcircuit"]
-CMD ["validate","--config","examples/orders.json"]
+CMD ["validate", "--config", "examples/orders.json"]
