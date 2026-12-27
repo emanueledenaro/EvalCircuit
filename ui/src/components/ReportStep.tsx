@@ -13,7 +13,7 @@ import {
   whyBlocked,
 } from '../results';
 import { Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
-import { Command } from './Command';
+import { SuiteCommand } from './Command';
 
 type Props = {
   suite: Suite;
@@ -371,7 +371,7 @@ export function ReportStep(props: Props) {
             'Use this command in your CI to compare every change with the approved report. Replace the parts in angle brackets. Keys stay in environment variables.',
           )}
         </p>
-        <Command text={buildHandoffCommand(suite)} />
+        <SuiteCommand suite={suite} text={buildHandoffCommand(suite)} />
       </details>
     </>
   );

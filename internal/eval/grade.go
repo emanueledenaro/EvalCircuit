@@ -85,7 +85,19 @@ func Grade(ctx context.Context, r Runner, s Suite, g Grader, c Case, a Result, r
 			Reason:    fmt.Sprintf("unsupported grader type: %s", g.Type),
 		}
 	}
-	return impl.Grade(ctx, r, s, g, c, a, review, key)
+	v := impl.Grade(ctx, r, s, g, c, a, review, key)
+	v.Reason = shorten(v.Reason, maxReasonBytes)
+	return v
+}
+
+// maxReasonBytes bounds a text that is repeated in every trial of a report.
+const maxReasonBytes = 1000
+
+func shorten(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "…"
 }
 
 func gradeExact(_ context.Context, _ Runner, _ Suite, g Grader, c Case, a Result, _ map[string]Review, _ string) Verdict {

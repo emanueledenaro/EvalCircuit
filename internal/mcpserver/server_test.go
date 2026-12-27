@@ -178,3 +178,21 @@ func TestMCP_ToolsPromptsResourcesAndAnnotations(t *testing.T) {
 		t.Fatalf("calibrate_judge unexpected: %+v", cal)
 	}
 }
+
+// The commands of production_handoff are run by people and assistants.
+func TestHandoffRefusesShellCommandsInTheSuite(t *testing.T) {
+	cs, cleanup := connectInMemory(t)
+	defer cleanup()
+	suite := func(endpoint, key string) string {
+		return `{"version":1,"name":"x","objective":"y","accuracy_floor":90,"max_regression_pp":0,"repeats":1,"workers":1,"timeout_seconds":10,"variants":[{"id":"v","provider":"http","endpoint":"` + endpoint + `","key_env":"` + key + `"}],"graders":[{"id":"e","type":"exact"}],"cases":[{"id":"c","split":"holdout","category":"o","input":"a","expected":"b"}]}`
+	}
+	for _, bad := range [][2]string{{"https://a.example/x", "K;touch pwned;echo "}, {"https://a.example;touch$IFS$()pwned;echo/x", "K"}} {
+		if out, isErr := callToolJSON(t, cs, "production_handoff", map[string]any{"suite_json": suite(bad[0], bad[1])}); !isErr {
+			t.Errorf("a command was written: %v", out["command"])
+		}
+		out, _ := callToolJSON(t, cs, "setup_guide", map[string]any{"draft_json": suite(bad[0], bad[1])})
+		if b, _ := json.Marshal(out["problems"]); !strings.Contains(string(b), "variant v") {
+			t.Errorf("the guide does not report the problem: %s", b)
+		}
+	}
+}

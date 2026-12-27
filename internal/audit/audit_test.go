@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +123,57 @@ func TestAuditLog_ConcurrentAppendsMaintainValidChain(t *testing.T) {
 	res, err := VerifyFile(path)
 	if err != nil || !res.Valid || res.Entries != 16 {
 		t.Fatalf("expected 16 valid chained entries, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestLongOrInvalidTextsKeepTheChainValid(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("è", 100_000)
+	details := map[string]any{"split": long, "n": 3}
+	for range 2 {
+		if _, err := l.Append(Event{Actor: "a\xff" + long, Action: "x", Resource: long, Outcome: "pass", Details: details}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if details["split"] != long {
+		t.Error("the details of the caller were changed")
+	}
+	if res, err := VerifyFile(path); err != nil || res.Entries != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if info, _ := os.Stat(path); info.Size() > 5000 {
+		t.Errorf("two entries take %d bytes", info.Size())
+	}
+}
+
+// Logs damaged before 0.4.0 have lines over 4 MB with a correct hash.
+func TestOldLogsWithVeryLongLinesOpenAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	ev := Event{Seq: 1, Actor: "a", Action: "x", Outcome: "pass", Resource: strings.Repeat("<", 750_000), PrevHash: GenesisHash}
+	hash, err := computeEntryHash(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.EntryHash = hash
+	b, _ := json.Marshal(ev)
+	if len(b) < 4*1024*1024 {
+		t.Fatalf("the line is only %d bytes", len(b))
+	}
+	if err := os.WriteFile(path, append(b, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Append(Event{Action: "x", Outcome: "pass"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := VerifyFile(path); err != nil || res.Entries != 2 {
+		t.Fatalf("%+v %v", res, err)
 	}
 }

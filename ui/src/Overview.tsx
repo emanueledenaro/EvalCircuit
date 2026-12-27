@@ -3,7 +3,7 @@ import { number, t } from './i18n';
 import { buildRunCommand, EvalCase, needsTerminal, Report, Suite } from './types';
 import { casesIn, caseQuestion, describeVerdict, plural, splitLabel } from './results';
 import { FileButton, Icon, Owl } from './ui';
-import { Command } from './components/Command';
+import { Command, SuiteCommand } from './components/Command';
 
 type Props = {
   suite: Suite;
@@ -143,7 +143,7 @@ function TerminalSteps({ suite, split, onSave, onReport }: Pick<Props, 'suite' |
                   )}
             </p>
           </div>
-          <Command text={command} primary />
+          <SuiteCommand suite={suite} text={command} primary />
         </li>
         <li>
           <div>

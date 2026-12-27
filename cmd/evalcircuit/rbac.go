@@ -106,6 +106,9 @@ func BuildAuthorizer(cfg RBACConfig, getenv func(string) string) (*Authorizer, e
 		if tok == "" {
 			return nil, fmt.Errorf("rbac principal %q token env var %s is empty or unset", id, envName)
 		}
+		if err := checkTokenLength(envName, tok); err != nil {
+			return nil, err
+		}
 		if prev, dup := seenTokens[tok]; dup {
 			return nil, fmt.Errorf("rbac principals %q and %q must not share the same bearer token", prev, id)
 		}
@@ -113,6 +116,14 @@ func BuildAuthorizer(cfg RBACConfig, getenv func(string) string) (*Authorizer, e
 		out = append(out, Principal{ID: id, Role: p.Role, token: tok})
 	}
 	return &Authorizer{principals: out}, nil
+}
+
+// checkTokenLength refuses tokens short enough to be guessed. The value never appears in the message.
+func checkTokenLength(envName, token string) error {
+	if len(token) < minBearerTokenLength {
+		return fmt.Errorf("the token in %s is too short: use at least %d characters, for example from \"openssl rand -hex 32\"", envName, minBearerTokenLength)
+	}
+	return nil
 }
 
 // NewSingleTokenAuthorizer wraps a legacy --auth-token-env value as a runner principal.

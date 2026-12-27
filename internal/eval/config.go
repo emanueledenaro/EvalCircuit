@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -166,6 +167,9 @@ func Valid(s Suite) error {
 			return NewErrorf(ErrorKindConfig, "invalid or duplicate case ID or split: %q", c.ID)
 		}
 		ids[c.ID] = true
+		if len(s.Graders)+len(c.Graders) > maxGradersPerCase {
+			return NewErrorf(ErrorKindConfig, "case %q has more than %d graders, counting those of the suite", c.ID, maxGradersPerCase)
+		}
 		caseGraderIDs := map[string]bool{}
 		for _, g := range c.Graders {
 			if !validID(g.ID) || caseGraderIDs[g.ID] || suiteGraderIDs[g.ID] {
@@ -200,6 +204,9 @@ func validGrader(g Grader, judge *Variant) error {
 	switch g.Type {
 	case "exact", "contains", "not_contains", "human", "tool_calls", "rag_groundedness", "rag_context_recall":
 	case "field":
+		if len(g.Path) > maxPointerBytes {
+			return NewErrorf(ErrorKindConfig, "field grader %q has a path longer than %d bytes", g.ID, maxPointerBytes)
+		}
 		if !validFieldPointer(g.Path) {
 			return NewErrorf(ErrorKindConfig, "field grader %q requires a valid RFC 6901 JSON pointer starting with /", g.ID)
 		}
@@ -271,7 +278,42 @@ func validFieldPointer(path string) bool {
 	return true
 }
 
+const (
+	// Every answer goes through every check, so their number multiplies time and memory.
+	maxGradersPerCase = 100
+	maxPointerBytes   = 1024
+)
+
+// validKeyEnv and validEndpoint accept only characters with no meaning in a
+// shell. These two values end up in the commands that people and assistants
+// copy into a terminal, and a suite can come from someone else.
+func validKeyEnv(name string) bool {
+	return name == "" || validID(name) && !strings.Contains(name, ":")
+}
+
+func validEndpoint(endpoint string) bool {
+	if endpoint == "" {
+		return true
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	for _, c := range u.Host {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune(".-_:[]", c)) {
+			return false
+		}
+	}
+	return true
+}
+
 func validVariant(v Variant) error {
+	if !validKeyEnv(v.KeyEnv) {
+		return NewErrorf(ErrorKindConfig, "key_env of %q can have only letters, digits, dot, dash and underscore", v.ID)
+	}
+	if !validEndpoint(v.Endpoint) {
+		return NewErrorf(ErrorKindConfig, "endpoint of %q is not a plain address", v.ID)
+	}
 	for _, p := range []*float64{v.InputUSD, v.OutputUSD} {
 		if p != nil && !bounded(*p, 0, 1e9) {
 			return NewErrorf(ErrorKindConfig, "invalid token pricing for %s", v.ID)

@@ -68,6 +68,17 @@ admin can also run evaluations.
 ./evalcircuit serve --listen 127.0.0.1:8080 --ui ui/dist --rbac-config rbac.json --audit-log audit.jsonl
 ```
 
+Tokens need at least 16 characters. Create one with `openssl rand -hex 32`.
+
+The server speaks plain HTTP. To reach it from other computers, put a
+reverse proxy with HTTPS in front and keep `--listen` on `127.0.0.1`.
+Otherwise tokens and test data travel readable by anyone on the network.
+Set `--allowed-hosts` and `--allowed-origins` to the public address.
+
+A run is stopped after 50 seconds and at most four run together. Refused
+callers without a valid token are recorded up to 60 times a minute; the
+next entry counts the others.
+
 Use one writer per audit log. To detect a rollback, keep a trusted copy
 of the last hash elsewhere. A file cannot tell you that somebody
 replaced it with yesterday's copy.
@@ -90,5 +101,7 @@ docker run --rm -p 127.0.0.1:8080:8080 evalcircuit:local \
 
 See the [MCP guide](mcp.md) for setup and the list of tools.
 
-MCP tools cannot access the network, read host credentials, spend money, write files, or self-approve releases.
+As installed there, the tools open no connection and touch no file. You can
+allow one folder and some models with a spending limit. They never show your
+keys to the assistant, sign a report or approve a release.
 

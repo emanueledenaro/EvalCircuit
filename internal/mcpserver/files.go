@@ -61,18 +61,19 @@ func (f *folder) read(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := f.root.Open(clean)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
+	// Checked before opening: opening a named pipe waits for someone to write in it.
+	info, err := f.root.Stat(clean)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%q is not a regular file", name)
 	}
+	file, err := f.root.Open(clean)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
 	b, err := io.ReadAll(io.LimitReader(file, maxMCPFileBytes+1))
 	if err != nil {
 		return nil, err
