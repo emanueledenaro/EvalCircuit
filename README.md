@@ -11,7 +11,7 @@ Define business success criteria once; validate and run reproducible evaluations
   - Multi-turn conversation test cases (`case.messages` with `user` / `assistant` / `system` turns) forwarded cleanly to Anthropic, OpenAI-compatible, and custom HTTP adapters, plus multi-turn-aware leakage detection (`check-dataset`).
   - Automatic tool-call extraction from Anthropic (`tool_use`), OpenAI (`tool_calls`), and custom HTTP responses (`tool_calls`), with redacted trial summaries (`tool_call_count` by default; full `tool_calls` only with `--include-data`).
   - Built-in deterministic **`tool_calls`** grader: enforces `required_tools`, `forbidden_tools`, `max_tool_calls`, optional strict `ordered` trajectory matching, and per-case `expected_tools` argument-subset matching (using canonical JSON numeric equality).
-  - Built-in deterministic **`rag_groundedness`** grader: flags fabricated numbers/percentages not present in `case.context` or input/messages and enforces a configurable lexical context-support `threshold` (pair with `judge` for deep semantic entailment).
+  - Built-in deterministic **`rag_groundedness`** grader: checks sentence-level support, quantity tokens, and selected English/Italian polarity and comparison cues.
   - Built-in deterministic **`rag_context_recall`** grader: measures expected-answer term coverage in `case.context` to separate retrieval misses from generation failures (automatically disallowed on `live` splits).
   - Runnable offline example suite: [`examples/agent_rag.json`](examples/agent_rag.json).
 - **Tamper-evident audit trail & RBAC (`internal/audit`, `cmd/evalcircuit`):**
@@ -21,6 +21,14 @@ Define business success criteria once; validate and run reproducible evaluations
 - **Automated frontend testing & UI updates (`ui/`):**
   - Vitest unit tests (`npm test`) wired into GitHub Actions CI (`ui-verify`) with **0 npm vulnerabilities**.
   - Guided UI support for `tool_calls`, `rag_groundedness`, and `rag_context_recall` graders.
+
+## Interpreting v0.3.0 results
+
+- Native OpenAI and Anthropic requests share a fixed conversation history, not an autonomous agent loop. Leading system turns follow the variant prompt, separated by blank lines. Later system turns are rejected instead of being moved. Messages supersede input. Retrieved passages are serialized with the final user turn, including Anthropic batch. The HTTP adapter sends separate fields, so custom endpoints must implement the same semantics. Only use trusted suites for system instructions.
+- Each answer sentence must meet the configured support threshold (default 0.70) against a single evidence sentence. Exact quantities must occur there, except matching order/ticket identifiers from the question. Opposing cues with equal or stronger overlap block a pass. These heuristics can reject paraphrases or combined evidence and miss swapped subjects, complex negation, units, or implicit contradictions. Context recall measures word coverage only.
+- For semantic checks, add a judge grader with a rubric requiring every claim to follow from the passages. The judge now receives context and conversation as untrusted data. Review sensitive data before sending it to a hosted model. A judge can also be wrong. Calibrate against human labels and manually review critical or disputed cases.
+- Tool checks inspect reported calls and argument subsets, not real execution or side effects. Ordered checks allow intervening calls. Use forbidden tools and call limits separately. Replay and simulated responses do not establish live API compatibility.
+- Use one writer per audit log. A hash chain alone cannot detect rollback or wholesale rewriting without an independently retained trusted checkpoint.
 
 ## Core Capabilities (v0.2.0 + v0.3.0)
 
