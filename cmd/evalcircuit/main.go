@@ -176,13 +176,78 @@ func cmdCalibrate(args []string) int {
 
 func cmdMCP(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	dir := fs.String("dir", "", "the only folder where the assistant can read and save .json files; none by default")
+	allow := fs.Bool("allow-network", false, "let the assistant run tests on real models, which costs money")
+	maxBudget := fs.Float64("max-budget-usd", 0, "maximum spend in USD for as long as the server runs; required with --allow-network")
+	var models stringSliceFlag
+	fs.Var(&models, "model", "allowed model with its price, <model>=<input>/<output> in USD per million tokens (repeatable); required with --allow-network")
+	network := addNetworkFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	if err := mcpserver.Serve(ctx); err != nil && ctx.Err() == nil {
+	if fs.NArg() > 0 {
+		return failCLI(fmt.Errorf("unexpected argument %q", fs.Arg(0)))
+	}
+	cfg := mcpserver.Config{Dir: *dir}
+	if *allow {
+		prices, err := mcpserver.ParseModelPrices(models)
+		if err != nil {
+			return failCLI(err)
+		}
+		policy, credentials, err := network.build()
+		if err != nil {
+			return failCLI(err)
+		}
+		cfg.Live = &mcpserver.LiveConfig{Policy: policy, Credentials: credentials, Models: prices, BudgetUSD: *maxBudget}
+	} else if len(models) > 0 || *maxBudget != 0 {
+		return failCLI(fmt.Errorf("--model and --max-budget-usd need --allow-network"))
+	}
+	if err := mcpserver.Serve(ctx, cfg); err != nil && ctx.Err() == nil {
 		return failCLI(err)
 	}
 	return 0
+}
+
+// networkFlags are the destinations and credentials a person authorizes. The
+// run and mcp commands share them, so both follow the same rules.
+type networkFlags struct {
+	hosts, cidrs, bindKeys                                 stringSliceFlag
+	officialAnthropic, loopback, privateNet, insecureLocal *bool
+}
+
+func addNetworkFlags(fs *flag.FlagSet) *networkFlags {
+	n := &networkFlags{}
+	fs.Var(&n.hosts, "allow-host", "authorized target host[:port] (repeatable or comma-separated)")
+	fs.Var(&n.cidrs, "allow-cidr", "explicitly authorized IP CIDR (repeatable or comma-separated)")
+	fs.Var(&n.bindKeys, "bind-key", "explicit credential binding <ref>[@<host[:port]>]=<ENV_VAR> (repeatable)")
+	n.officialAnthropic = fs.Bool("allow-official-anthropic", false, "explicitly allow official https://api.anthropic.com/v1/messages")
+	n.loopback = fs.Bool("allow-loopback", false, "explicitly allow loopback destinations")
+	n.privateNet = fs.Bool("allow-private-net", false, "explicitly allow private RFC1918/ULA destinations")
+	n.insecureLocal = fs.Bool("allow-insecure-http-loopback", false, "explicitly allow plaintext HTTP on loopback")
+	return n
+}
+
+func (n *networkFlags) build() (netsec.NetworkPolicy, netsec.CredentialResolver, error) {
+	cidrs, err := netsec.ParseCIDRs(n.cidrs)
+	if err != nil {
+		return nil, nil, err
+	}
+	bindings, err := netsec.ParseCredentialBindings(n.bindKeys)
+	if err != nil {
+		return nil, nil, err
+	}
+	policy, err := netsec.NewPolicy(netsec.PolicyConfig{
+		AllowHosts:                n.hosts,
+		AllowOfficialAnthropic:    *n.officialAnthropic,
+		AllowLoopback:             *n.loopback,
+		AllowPrivateNet:           *n.privateNet,
+		AllowCIDRs:                cidrs,
+		AllowInsecureHTTPLoopback: *n.insecureLocal,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return policy, netsec.NewEnvCredentialResolver(policy, bindings, os.Getenv), nil
 }
 
 func cmdRun(ctx context.Context, args []string) int {
@@ -209,16 +274,7 @@ func cmdRun(ctx context.Context, args []string) int {
 	otelOut := fs.String("otel-out", "", "optional path to write redacted OpenTelemetry OTLP/JSON spans and metrics")
 	auditLogPath := fs.String("audit-log", "", "optional path to tamper-evident JSONL audit log")
 
-	var allowHosts stringSliceFlag
-	var allowCIDRs stringSliceFlag
-	var bindKeys stringSliceFlag
-	fs.Var(&allowHosts, "allow-host", "authorized target host[:port] (repeatable or comma-separated)")
-	fs.Var(&allowCIDRs, "allow-cidr", "explicitly authorized IP CIDR (repeatable or comma-separated)")
-	fs.Var(&bindKeys, "bind-key", "explicit credential binding <ref>[@<host[:port]>]=<ENV_VAR> (repeatable)")
-	allowOfficialAnthropic := fs.Bool("allow-official-anthropic", false, "explicitly allow official https://api.anthropic.com/v1/messages")
-	allowLoopback := fs.Bool("allow-loopback", false, "explicitly allow loopback destinations")
-	allowPrivateNet := fs.Bool("allow-private-net", false, "explicitly allow private RFC1918/ULA destinations")
-	allowInsecureLoopback := fs.Bool("allow-insecure-http-loopback", false, "explicitly allow plaintext HTTP on loopback")
+	network := addNetworkFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -246,7 +302,7 @@ func cmdRun(ctx context.Context, args []string) int {
 		if *batchResults != "" {
 			return failCLI(fmt.Errorf("batch import cannot certify provenance; use a real-time release gate"))
 		}
-		if *allowInsecureLoopback {
+		if *network.insecureLocal {
 			return failCLI(fmt.Errorf("--allow-insecure-http-loopback is not allowed with --require-real"))
 		}
 		if *split != "holdout" || !*allow || *variant == "" || *baseline == "" {
@@ -282,27 +338,12 @@ func cmdRun(ctx context.Context, args []string) int {
 	}
 
 	if *allow {
-		cidrs, err := netsec.ParseCIDRs(allowCIDRs)
-		if err != nil {
-			return failCLI(err)
-		}
-		bindings, err := netsec.ParseCredentialBindings(bindKeys)
-		if err != nil {
-			return failCLI(err)
-		}
-		policy, err := netsec.NewPolicy(netsec.PolicyConfig{
-			AllowHosts:                allowHosts,
-			AllowOfficialAnthropic:    *allowOfficialAnthropic,
-			AllowLoopback:             *allowLoopback,
-			AllowPrivateNet:           *allowPrivateNet,
-			AllowCIDRs:                cidrs,
-			AllowInsecureHTTPLoopback: *allowInsecureLoopback,
-		})
+		policy, credentials, err := network.build()
 		if err != nil {
 			return failCLI(err)
 		}
 		opt.NetworkPolicy = policy
-		opt.Credentials = netsec.NewEnvCredentialResolver(policy, bindings, os.Getenv)
+		opt.Credentials = credentials
 	}
 
 	if *batchResults != "" {

@@ -13,9 +13,17 @@ import (
 
 func connectInMemory(t *testing.T) (*mcp.ClientSession, func()) {
 	t.Helper()
+	return connectWith(t, Config{})
+}
+
+func connectWith(t *testing.T, cfg Config) (*mcp.ClientSession, func()) {
+	t.Helper()
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	server := BuildServer()
+	server, err := BuildServer(cfg)
+	if err != nil {
+		t.Fatalf("build server: %v", err)
+	}
 	ss, err := server.Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatalf("server connect: %v", err)
@@ -54,8 +62,8 @@ func TestMCP_ToolsPromptsResourcesAndAnnotations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tl.Tools) < 8 {
-		t.Fatalf("expected 8 tools, got %d", len(tl.Tools))
+	if len(tl.Tools) != 10 {
+		t.Fatalf("expected 10 tools, got %d", len(tl.Tools))
 	}
 	for _, tool := range tl.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {

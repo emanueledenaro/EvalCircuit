@@ -15,34 +15,72 @@ import (
 const maxMCPJSONBytes = 4 * 1024 * 1024
 
 type SuiteInput struct {
-	SuiteJSON string `json:"suite_json" jsonschema:"Version 1 suite configuration as JSON; no secrets or unredacted production data"`
+	SuiteJSON string `json:"suite_json,omitempty" jsonschema:"Version 1 suite configuration as JSON; no secrets or unredacted production data"`
+	SuiteFile string `json:"suite_file,omitempty" jsonschema:"File holding the suite, in the server folder. Use it instead of suite_json when the server has --dir"`
+}
+
+type GuideInput struct {
+	DraftJSON string `json:"draft_json,omitempty" jsonschema:"The suite as it is now, even incomplete or wrong. Leave it out to start"`
+	DraftFile string `json:"draft_file,omitempty" jsonschema:"File holding the draft, in the server folder. Use it instead of draft_json when the server has --dir"`
+}
+
+type GraderInput struct {
+	Type string `json:"type,omitempty" jsonschema:"One check to explain, such as field. Leave it out for all of them"`
 }
 
 type RunInput struct {
-	SuiteJSON    string `json:"suite_json" jsonschema:"Version 1 suite with recorded outputs; use replay variants only"`
-	Split        string `json:"split,omitempty" jsonschema:"Optional split (dev, holdout, all, or live); defaults to holdout"`
-	Variant      string `json:"variant,omitempty" jsonschema:"Optional single variant ID to evaluate"`
-	BaselineJSON string `json:"baseline_json,omitempty" jsonschema:"Optional previous report JSON on an equivalent suite"`
-	ReviewsJSON  string `json:"reviews_json,omitempty" jsonschema:"Optional human review map JSON bound to output hashes"`
+	SuiteJSON     string `json:"suite_json,omitempty" jsonschema:"Version 1 suite with recorded outputs; use replay variants only"`
+	SuiteFile     string `json:"suite_file,omitempty" jsonschema:"File holding the suite, in the server folder. Use it instead of suite_json for large suites"`
+	Split         string `json:"split,omitempty" jsonschema:"Optional split (dev, holdout, all, or live); defaults to holdout"`
+	Variant       string `json:"variant,omitempty" jsonschema:"Optional single variant ID to evaluate"`
+	BaselineJSON  string `json:"baseline_json,omitempty" jsonschema:"Optional previous report JSON on an equivalent suite"`
+	BaselineFile  string `json:"baseline_file,omitempty" jsonschema:"File holding the previous report, in the server folder"`
+	ReviewsJSON   string `json:"reviews_json,omitempty" jsonschema:"Optional human review map JSON bound to output hashes"`
+	ReviewsFile   string `json:"reviews_file,omitempty" jsonschema:"File holding the human reviews, in the server folder"`
+	SaveReportAs  string `json:"save_report_as,omitempty" jsonschema:"New file for the full report, in the server folder. The reply then holds only the summary"`
+	IncludeReport bool   `json:"include_report,omitempty" jsonschema:"Return the full report even above 200 trials"`
+}
+
+type LiveInput struct {
+	SuiteJSON       string  `json:"suite_json,omitempty" jsonschema:"Version 1 suite as JSON"`
+	SuiteFile       string  `json:"suite_file,omitempty" jsonschema:"File holding the suite, in the server folder"`
+	Split           string  `json:"split,omitempty" jsonschema:"Optional split (dev, holdout or all); defaults to holdout"`
+	Variant         string  `json:"variant,omitempty" jsonschema:"Optional single variant ID to evaluate"`
+	BaselineFile    string  `json:"baseline_file,omitempty" jsonschema:"File holding the previous report, in the server folder"`
+	SaveReportAs    string  `json:"save_report_as,omitempty" jsonschema:"New file for the full report, in the server folder"`
+	IncludeOutputs  bool    `json:"include_outputs,omitempty" jsonschema:"Keep the answers of the model in the report, to explain the mistakes"`
+	ApprovedCostUSD float64 `json:"approved_cost_usd,omitempty" jsonschema:"The highest cost the user agreed to. Leave it out to get the estimate without spending"`
+}
+
+type SaveInput struct {
+	File      string `json:"file" jsonschema:"File name in the server folder, such as suite.json"`
+	SuiteJSON string `json:"suite_json" jsonschema:"The suite, complete or still a draft"`
+	Replace   bool   `json:"replace,omitempty" jsonschema:"Replace the suite already in this file"`
 }
 
 type ReportInput struct {
-	ReportJSON string `json:"report_json" jsonschema:"EvalCircuit report JSON produced by run or run_replay"`
+	ReportJSON string `json:"report_json,omitempty" jsonschema:"EvalCircuit report JSON produced by run or run_replay"`
+	ReportFile string `json:"report_file,omitempty" jsonschema:"File holding the report, in the server folder"`
 }
 
 type DiffInput struct {
-	BaselineReportJSON  string `json:"baseline_report_json" jsonschema:"Baseline EvalCircuit report JSON"`
-	CandidateReportJSON string `json:"candidate_report_json" jsonschema:"Candidate EvalCircuit report JSON"`
+	BaselineReportJSON  string `json:"baseline_report_json,omitempty" jsonschema:"Baseline EvalCircuit report JSON"`
+	BaselineReportFile  string `json:"baseline_report_file,omitempty" jsonschema:"File holding the baseline report, in the server folder"`
+	CandidateReportJSON string `json:"candidate_report_json,omitempty" jsonschema:"Candidate EvalCircuit report JSON"`
+	CandidateReportFile string `json:"candidate_report_file,omitempty" jsonschema:"File holding the candidate report, in the server folder"`
 }
 
 type CalibrateInput struct {
-	ReportJSON  string `json:"report_json" jsonschema:"EvalCircuit report JSON containing judge verdicts"`
+	ReportJSON  string `json:"report_json,omitempty" jsonschema:"EvalCircuit report JSON containing judge verdicts"`
+	ReportFile  string `json:"report_file,omitempty" jsonschema:"File holding the report, in the server folder"`
 	JudgeID     string `json:"judge_id" jsonschema:"ID of the judge grader to calibrate"`
-	ReviewsJSON string `json:"reviews_json" jsonschema:"Human review labels JSON bound to output hashes"`
+	ReviewsJSON string `json:"reviews_json,omitempty" jsonschema:"Human review labels JSON bound to output hashes"`
+	ReviewsFile string `json:"reviews_file,omitempty" jsonschema:"File holding the human reviews, in the server folder"`
 }
 
 type HandoffInput struct {
-	SuiteJSON     string `json:"suite_json" jsonschema:"Version 1 suite configuration as JSON; no secrets or unredacted production data"`
+	SuiteJSON     string `json:"suite_json,omitempty" jsonschema:"Version 1 suite configuration as JSON; no secrets or unredacted production data"`
+	SuiteFile     string `json:"suite_file,omitempty" jsonschema:"File holding the suite, in the server folder"`
 	TargetVariant string `json:"target_variant,omitempty" jsonschema:"Optional variant ID to generate commands for; defaults to the last variant in the suite"`
 }
 
@@ -64,35 +102,42 @@ func errResult(msg string) (*mcp.CallToolResult, any, error) {
 	}, nil, nil
 }
 
-func parseSuite(s string) (eval.Suite, error) {
+func parseSuite(text string) (eval.Suite, error) {
 	var suite eval.Suite
-	if len(s) > maxMCPJSONBytes {
-		return suite, fmt.Errorf("suite JSON exceeds %d bytes", maxMCPJSONBytes)
-	}
-	if err := eval.Decode(strings.NewReader(s), &suite); err != nil {
+	if err := eval.Decode(strings.NewReader(text), &suite); err != nil {
 		return suite, err
 	}
 	return suite, eval.Valid(suite)
 }
 
-func parseReport(s string) (eval.Report, error) {
-	var rep eval.Report
-	if len(s) > maxMCPJSONBytes {
-		return rep, fmt.Errorf("report JSON exceeds %d bytes", maxMCPJSONBytes)
+func (f *folder) suite(inline, file string) (eval.Suite, error) {
+	text, err := f.required("suite", inline, file)
+	if err != nil {
+		return eval.Suite{}, err
 	}
-	if err := eval.Decode(strings.NewReader(s), &rep); err != nil {
+	return parseSuite(text)
+}
+
+func (f *folder) report(name, inline, file string) (eval.Report, error) {
+	var rep eval.Report
+	text, err := f.required(name, inline, file)
+	if err != nil {
 		return rep, err
+	}
+	if err := eval.Decode(strings.NewReader(text), &rep); err != nil {
+		return rep, fmt.Errorf("invalid %s_json: %w", name, err)
 	}
 	return rep, nil
 }
 
-func parseReviews(s string) (map[string]eval.Review, error) {
-	if len(s) > maxMCPJSONBytes {
-		return nil, fmt.Errorf("reviews JSON exceeds %d bytes", maxMCPJSONBytes)
+func (f *folder) reviews(inline, file string) (map[string]eval.Review, error) {
+	text, err := f.required("reviews", inline, file)
+	if err != nil {
+		return nil, err
 	}
 	var revs map[string]eval.Review
-	if err := eval.Decode(strings.NewReader(s), &revs); err != nil {
-		return nil, err
+	if err := eval.Decode(strings.NewReader(text), &revs); err != nil {
+		return nil, fmt.Errorf("invalid reviews_json: %w", err)
 	}
 	return revs, nil
 }
@@ -109,11 +154,39 @@ func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
 	}
 }
 
-// BuildServer constructs the EvalCircuit MCP server with all read-only, offline tools,
-// prompt templates, and schema resources. Agents cannot run paid network calls, read host
-// secrets, or self-approve production releases.
-func BuildServer() *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "evalcircuit", Version: "0.3.1"}, nil)
+func writeAnnotations(title string, openWorld bool) *mcp.ToolAnnotations {
+	destructive := false
+	return &mcp.ToolAnnotations{Title: title, DestructiveHint: &destructive, OpenWorldHint: &openWorld}
+}
+
+// Config is what the person who starts the server allows. The zero value gives
+// an offline server that reads and writes no file.
+type Config struct {
+	Dir  string      // The only folder where files are read and written. Empty means none.
+	Live *LiveConfig // Calls to real models. Nil means none.
+}
+
+// BuildServer constructs the EvalCircuit MCP server. The assistant can never
+// widen Config, read credentials, sign a report or approve a release.
+func BuildServer(cfg Config) (*mcp.Server, error) {
+	dir, err := openFolder(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	server := mcp.NewServer(
+		&mcp.Implementation{Name: "evalcircuit", Version: "0.3.1"},
+		&mcp.ServerOptions{Instructions: serverInstructions},
+	)
+	addSetupTools(server, dir)
+	if dir != nil {
+		addFileTools(server, dir)
+	}
+	if cfg.Live != nil {
+		if err := cfg.Live.check(); err != nil {
+			return nil, err
+		}
+		addLiveTool(server, dir, &liveRunner{cfg: *cfg.Live})
+	}
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "eval_blueprint",
@@ -131,7 +204,7 @@ func BuildServer() *mcp.Server {
 			},
 			"schema_template": starterBlueprintSuite(),
 			"guardrails": []string{
-				"MCP is strictly offline and read-only: no network calls, no credential access, no spending, no self-approval.",
+				"By default MCP is offline and touches no file. The user can allow one folder and some models when starting the server. It never reads credentials, signs or approves.",
 				"Operators must approve expected answers, run paid CLI commands explicitly, and sign approved baselines.",
 			},
 		})
@@ -142,9 +215,17 @@ func BuildServer() *mcp.Server {
 		Description: "Validate a v1 suite JSON against the shared Go engine and include a dataset quality summary. No network calls.",
 		Annotations: readOnlyAnnotations("Validate Suite"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in SuiteInput) (*mcp.CallToolResult, any, error) {
-		s, err := parseSuite(in.SuiteJSON)
+		text, err := dir.required("suite", in.SuiteJSON, in.SuiteFile)
 		if err != nil {
-			return jsonResult(map[string]any{"valid": false, "error": err.Error()})
+			return errResult(err.Error())
+		}
+		s, err := parseSuite(text)
+		if err != nil {
+			out := map[string]any{"valid": false, "error": err.Error()}
+			if st, guideErr := setupGuide(text); guideErr == nil {
+				out["problems"] = st.Problems
+			}
+			return jsonResult(out)
 		}
 		q := eval.CheckDatasetQuality(s)
 		return jsonResult(map[string]any{
@@ -163,7 +244,7 @@ func BuildServer() *mcp.Server {
 		Description: "Audit a suite for dev/holdout input leakage, missing critical cases in holdout, duplicate inputs, small sample size, and replay repeat inflation.",
 		Annotations: readOnlyAnnotations("Check Dataset Quality"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in SuiteInput) (*mcp.CallToolResult, any, error) {
-		s, err := parseSuite(in.SuiteJSON)
+		s, err := dir.suite(in.SuiteJSON, in.SuiteFile)
 		if err != nil {
 			return errResult(err.Error())
 		}
@@ -172,10 +253,10 @@ func BuildServer() *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "run_replay",
-		Description: "Evaluate recorded replay outputs offline with optional baseline and human review labels. Never invents outputs or makes network calls.",
-		Annotations: readOnlyAnnotations("Run Offline Replay"),
+		Description: "Evaluate recorded replay outputs offline with optional baseline and human review labels. Returns a short summary with who passes, how far to trust it and what failed. Never invents outputs or makes network calls.",
+		Annotations: replayAnnotations(dir),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RunInput) (*mcp.CallToolResult, any, error) {
-		s, err := parseSuite(in.SuiteJSON)
+		s, err := dir.suite(in.SuiteJSON, in.SuiteFile)
 		if err != nil {
 			return errResult(err.Error())
 		}
@@ -184,8 +265,13 @@ func BuildServer() *mcp.Server {
 				return errResult("MCP is offline only; replay variants required (use CLI --allow-network for live providers)")
 			}
 		}
-		if len(s.Cases)*len(s.Variants)*s.Repeats > 1000 {
-			return errResult("MCP maximum 1000 trials per run_replay call")
+		if in.SuiteFile == "" && len(s.Cases)*len(s.Variants)*s.Repeats > 1000 {
+			return errResult("maximum 1000 trials with suite_json; save the suite in a file and use suite_file")
+		}
+		if in.SaveReportAs != "" {
+			if err := dir.checkNew(in.SaveReportAs); err != nil {
+				return errResult(err.Error())
+			}
 		}
 		opt := eval.Options{
 			Split:   in.Split,
@@ -194,56 +280,30 @@ func BuildServer() *mcp.Server {
 		if opt.Split == "" {
 			opt.Split = "holdout"
 		}
-		if in.BaselineJSON != "" {
-			base, err := parseReport(in.BaselineJSON)
+		if in.BaselineJSON != "" || in.BaselineFile != "" {
+			base, err := dir.report("baseline", in.BaselineJSON, in.BaselineFile)
 			if err != nil {
-				return errResult("invalid baseline_json: " + err.Error())
+				return errResult(err.Error())
 			}
 			opt.Baseline = &base
 		}
-		if in.ReviewsJSON != "" {
-			revs, err := parseReviews(in.ReviewsJSON)
+		if in.ReviewsJSON != "" || in.ReviewsFile != "" {
+			opt.Reviews, err = dir.reviews(in.ReviewsJSON, in.ReviewsFile)
 			if err != nil {
-				return errResult("invalid reviews_json: " + err.Error())
+				return errResult(err.Error())
 			}
-			opt.Reviews = revs
 		}
 		rep, err := eval.Run(ctx, s, opt)
 		if err != nil {
 			return errResult(err.Error())
 		}
 		limitations := []string{}
-		hasJudge := false
-		for _, g := range s.Graders {
-			if g.Type == "judge" {
-				hasJudge = true
-				break
-			}
-		}
-		if !hasJudge {
-			for _, c := range s.Cases {
-				if opt.Split != "all" && c.Split != opt.Split {
-					continue
-				}
-				if opt.Split == "all" && c.Split == "live" {
-					continue
-				}
-				for _, g := range c.Graders {
-					if g.Type == "judge" {
-						hasJudge = true
-						break
-					}
-				}
-				if hasJudge {
-					break
-				}
-			}
-		}
-		if hasJudge {
+		if usesJudge(s, opt.Split) {
 			limitations = append(limitations, "judge grader cannot call external LLM endpoints in offline MCP mode; run CLI with --allow-network")
 		}
-		out := map[string]any{
-			"report": rep,
+		out, err := reportResult(dir, rep, in.SaveReportAs, in.IncludeReport)
+		if err != nil {
+			return errResult(err.Error())
 		}
 		if len(limitations) > 0 {
 			out["offline_limitations"] = limitations
@@ -256,7 +316,7 @@ func BuildServer() *mcp.Server {
 		Description: "Group failed trials in a report by variant, category, grader, and error_kind to guide targeted prompt/dataset iteration.",
 		Annotations: readOnlyAnnotations("Diagnose Failures"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in ReportInput) (*mcp.CallToolResult, any, error) {
-		rep, err := parseReport(in.ReportJSON)
+		rep, err := dir.report("report", in.ReportJSON, in.ReportFile)
 		if err != nil {
 			return errResult(err.Error())
 		}
@@ -268,13 +328,13 @@ func BuildServer() *mcp.Server {
 		Description: "Verify compatibility and integrity of two reports, then list per-case regressions (pass->fail), improvements (fail->pass), and McNemar exact p-value.",
 		Annotations: readOnlyAnnotations("Diff Reports"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in DiffInput) (*mcp.CallToolResult, any, error) {
-		base, err := parseReport(in.BaselineReportJSON)
+		base, err := dir.report("baseline_report", in.BaselineReportJSON, in.BaselineReportFile)
 		if err != nil {
-			return errResult("invalid baseline_report_json: " + err.Error())
+			return errResult(err.Error())
 		}
-		cand, err := parseReport(in.CandidateReportJSON)
+		cand, err := dir.report("candidate_report", in.CandidateReportJSON, in.CandidateReportFile)
 		if err != nil {
-			return errResult("invalid candidate_report_json: " + err.Error())
+			return errResult(err.Error())
 		}
 		if err := eval.VerifyBaselineIntegrity(base, nil, false); err != nil {
 			return errResult("baseline integrity check failed: " + err.Error())
@@ -300,13 +360,13 @@ func BuildServer() *mcp.Server {
 		Description: "Measure judge-vs-human agreement, confusion matrix (TP/FP/TN/FN), false-positive rate, false-negative rate, and Cohen's kappa.",
 		Annotations: readOnlyAnnotations("Calibrate Judge"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in CalibrateInput) (*mcp.CallToolResult, any, error) {
-		rep, err := parseReport(in.ReportJSON)
+		rep, err := dir.report("report", in.ReportJSON, in.ReportFile)
 		if err != nil {
-			return errResult("invalid report_json: " + err.Error())
+			return errResult(err.Error())
 		}
-		revs, err := parseReviews(in.ReviewsJSON)
+		revs, err := dir.reviews(in.ReviewsJSON, in.ReviewsFile)
 		if err != nil {
-			return errResult("invalid reviews_json: " + err.Error())
+			return errResult(err.Error())
 		}
 		cal, err := eval.Calibrate(rep, in.JudgeID, revs)
 		if err != nil {
@@ -320,7 +380,7 @@ func BuildServer() *mcp.Server {
 		Description: "Generate exact CLI commands (baseline signing + release gate) matching the validated suite's real variant IDs, endpoints, credential bindings, and human-approval checklist. Never deploys or spends money.",
 		Annotations: readOnlyAnnotations("Production Handoff"),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in HandoffInput) (*mcp.CallToolResult, any, error) {
-		s, err := parseSuite(in.SuiteJSON)
+		s, err := dir.suite(in.SuiteJSON, in.SuiteFile)
 		if err != nil {
 			return errResult(err.Error())
 		}
@@ -346,11 +406,11 @@ func BuildServer() *mcp.Server {
 					Role: "user",
 					Content: &mcp.TextContent{
 						Text: fmt.Sprintf(
-							"Design an EvalCircuit v1 evaluation suite for the business process: %q. "+
-								"Start by calling eval_blueprint. Ask the human owner for measurable success criteria, critical failure modes, "+
-								"and representative de-identified examples split strictly into dev and holdout. "+
-								"Validate with validate_suite and check_dataset_quality, then generate exact CLI commands via production_handoff. "+
-								"Do NOT invent labeled outputs, do NOT approve your own evaluation, and do NOT claim live API results.",
+							"Help me set up an EvalCircuit test for this process: %q. "+
+								"Call setup_guide and ask me one question at a time, in my language and in plain words. "+
+								"Use explain_graders to choose the checks. When the draft is ready, show me the cases with their right answers and wait for me to confirm them. "+
+								"Then run it and explain the result. "+
+								"Do NOT invent cases, right answers or recorded answers, do NOT approve a report for me, and do NOT claim results that were not run.",
 							proc,
 						),
 					},
@@ -375,11 +435,15 @@ func BuildServer() *mcp.Server {
 		}, nil
 	})
 
-	return server
+	return server, nil
 }
 
-func Serve(ctx context.Context) error {
-	return BuildServer().Run(ctx, &mcp.StdioTransport{})
+func Serve(ctx context.Context, cfg Config) error {
+	server, err := BuildServer(cfg)
+	if err != nil {
+		return err
+	}
+	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
 func starterBlueprintSuite() map[string]any {
