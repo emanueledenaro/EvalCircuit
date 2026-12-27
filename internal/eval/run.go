@@ -279,7 +279,7 @@ func Run(ctx context.Context, s Suite, o Options) (Report, error) {
 						estPtr = &est
 					}
 				}
-				reserved, err := budget.Reserve(estPtr)
+				reserved, err := budget.Reserve(runCtx, estPtr)
 				if err != nil {
 					recordBudgetErr(err)
 					continue

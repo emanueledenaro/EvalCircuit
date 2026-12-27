@@ -157,6 +157,8 @@ func VerifyBaselineIntegrity(baseline Report, hmacKey []byte, requireSignature b
 					if st.CostPerCorrect == nil || math.Abs(*st.CostPerCorrect-expectedCPC) > 1e-9 {
 						return NewErrorf(ErrorKindIntegrity, "baseline cost_per_correct_usd mismatch for variant %q (possible tampering)", st.Variant)
 					}
+				} else if st.CostPerCorrect != nil {
+					return NewErrorf(ErrorKindIntegrity, "baseline reports cost_per_correct_usd despite zero correct trials for variant %q", st.Variant)
 				}
 			} else if st.Cost != nil || st.CostPerCorrect != nil {
 				return NewErrorf(ErrorKindIntegrity, "baseline reports cost despite missing trial costs for variant %q", st.Variant)
@@ -176,6 +178,9 @@ func VerifyBaselineIntegrity(baseline Report, hmacKey []byte, requireSignature b
 			}
 		}
 	} else {
+		if !requireSignature && len(hmacKey) == 0 {
+			return NewError(ErrorKindIntegrity, "unsigned baseline report must include trials for integrity verification")
+		}
 		for _, st := range baseline.Stats {
 			if st.Total <= 0 || st.Correct < 0 || st.Correct > st.Total {
 				return NewErrorf(ErrorKindIntegrity, "baseline counts invalid for variant %q", st.Variant)
@@ -183,6 +188,9 @@ func VerifyBaselineIntegrity(baseline Report, hmacKey []byte, requireSignature b
 			expectedAcc := float64(st.Correct) * 100 / float64(st.Total)
 			if math.Abs(expectedAcc-st.Accuracy) > 1e-6 {
 				return NewErrorf(ErrorKindIntegrity, "baseline accuracy arithmetic mismatch for variant %q", st.Variant)
+			}
+			if st.Correct == 0 && st.CostPerCorrect != nil {
+				return NewErrorf(ErrorKindIntegrity, "baseline reports cost_per_correct_usd despite zero correct trials for variant %q", st.Variant)
 			}
 		}
 	}

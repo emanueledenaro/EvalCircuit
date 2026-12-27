@@ -210,3 +210,69 @@ func TestNeonAudit_CustomRegisteredProviderAndGraderPassValid(t *testing.T) {
 		t.Fatalf("custom provider/grader run failed: err=%v passed=%v", err, rep.GatePassed)
 	}
 }
+
+func TestNeonFollowups_BudgetWaitJudgeSizingAndUnsignedBaseline(t *testing.T) {
+	// 1) Reserve waits on sync.Cond instead of aborting prematurely when actual spend is small.
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		time.Sleep(15 * time.Millisecond)
+		io.WriteString(w, `{
+			"model":"gpt-4o-mini",
+			"choices":[{"finish_reason":"stop","message":{"content":"ok"}}],
+			"usage":{"prompt_tokens":10,"completion_tokens":1}
+		}`)
+	}))
+	defer srv.Close()
+
+	s := minimalSuite()
+	s.Workers = 4
+	s.Variants = []Variant{{
+		ID:        "oa",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Endpoint:  srv.URL,
+		MaxTokens: 100,
+		InputUSD:  floatPtr(1000),  // actual ~$0.01/call
+		OutputUSD: floatPtr(10000), // worst-case ~$1.26/call, actual ~$0.01/call => total actual ~$0.08 << $1.50
+	}}
+	for i := 0; i < 4; i++ {
+		s.Cases = append(s.Cases, Case{ID: fmt.Sprintf("w%d", i), Split: "holdout", Category: "c", Input: "hi", Expected: "ok"})
+	}
+	limit := 1.50
+	rep, err := Run(context.Background(), s, Options{
+		Split:         "holdout",
+		AllowNetwork:  true,
+		NetworkPolicy: loopbackPolicy(t, srv.URL),
+		MaxBudgetUSD:  &limit,
+	})
+	if err != nil || !rep.GatePassed || atomic.LoadInt32(&calls) != 4 {
+		t.Fatalf("expected all 4 cheap calls to complete under $1.50 via sync.Cond wait: err=%v passed=%v calls=%d", err, rep.GatePassed, atomic.LoadInt32(&calls))
+	}
+
+	// 2) EstimateMaxTrialCost includes rubric + replay output bytes.
+	bigText := strings.Repeat("a", 100_000)
+	sJudge := minimalSuite()
+	sJudge.Judge = &Variant{ID: "j", Provider: "anthropic", Model: "m", MaxTokens: 64, InputUSD: floatPtr(10), OutputUSD: floatPtr(10)}
+	sJudge.Graders = []Grader{{ID: "jg", Type: "judge", Rubric: bigText}}
+	cBig := Case{ID: "big", Split: "holdout", Category: "c", Input: "x", Expected: "y", Replay: map[string]Result{"candidate": {Output: bigText}}}
+	est, ok := EstimateMaxTrialCost(sJudge.Variants[0], cBig, sJudge)
+	if !ok || est < 1.5 {
+		t.Fatalf("expected EstimateMaxTrialCost to reflect 200KB rubric+output (~$2+), got ok=%v est=%f", ok, est)
+	}
+
+	// 3) Unsigned baseline with stripped Trials must fail integrity check.
+	strippedTrials := Report{Version: 1, Suite: "x", Split: "holdout", PolicyHash: "ph", Stats: []Stats{{Variant: "v", Total: 1, Correct: 1, Accuracy: 100}}}
+	if err := VerifyBaselineIntegrity(strippedTrials, nil, false); !IsErrorKind(err, ErrorKindIntegrity) {
+		t.Fatalf("expected ErrorKindIntegrity for unsigned baseline without trials, got %v", err)
+	}
+	// Forged CostPerCorrect when Correct==0 must fail integrity check.
+	forgedCPC := Report{
+		Version: 1, Suite: "x", Split: "holdout", PolicyHash: "ph",
+		Stats:  []Stats{{Variant: "v", Total: 1, Correct: 0, Accuracy: 0, Cost: floatPtr(0.5), CostPerCorrect: floatPtr(0.123)}},
+		Trials: []Trial{{Variant: "v", Case: "c1", Repeat: 1, Passed: false, Grades: []Verdict{{ID: "g", Verdict: "incorrect"}}, Cost: floatPtr(0.5)}},
+	}
+	if err := VerifyBaselineIntegrity(forgedCPC, nil, false); !IsErrorKind(err, ErrorKindIntegrity) {
+		t.Fatalf("expected ErrorKindIntegrity for forged CostPerCorrect with 0 correct, got %v", err)
+	}
+}

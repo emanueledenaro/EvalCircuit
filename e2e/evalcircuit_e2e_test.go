@@ -302,7 +302,28 @@ func TestE2E_MCPStdioAndHardenedServeWithBaselineDiff(t *testing.T) {
 	if err != nil || goodResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with Bearer token, got resp=%v err=%v", goodResp, err)
 	}
+	baseRepBytes, err := io.ReadAll(goodResp.Body)
 	_ = goodResp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second call with baseline attached must return a non-empty diff array.
+	diffBody := fmt.Sprintf(`{"suite":%s,"split":"holdout","baseline":%s}`, string(ordersBytes), string(baseRepBytes))
+	diffReq, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/api/run", bytes.NewBufferString(diffBody))
+	diffReq.Header.Set("Origin", "http://"+addr)
+	diffReq.Header.Set("Content-Type", "application/json")
+	diffReq.Header.Set("Authorization", "Bearer e2e-bearer-tok")
+	diffResp, err := client.Do(diffReq)
+	if err != nil || diffResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with baseline diff, got resp=%v err=%v", diffResp, err)
+	}
+	diffRespBytes, _ := io.ReadAll(diffResp.Body)
+	_ = diffResp.Body.Close()
+	if !strings.Contains(string(diffRespBytes), `"diff":[`) {
+		t.Fatalf("expected diff array in /api/run response with baseline, got: %s", string(diffRespBytes))
+	}
+
 	_ = serveProc.SendSIGTERM()
 	_, _ = serveProc.Wait(5 * time.Second)
 }
