@@ -220,17 +220,15 @@ test('reviews answers and exports labels bound to the hash in the report', async
   expect(file.casi.map((c: any) => c.verdetto_umano)).toEqual(['correct', 'incorrect']);
 
   // The second answer is not the one that was read, so its label must stay out.
-  await page
-    .getByLabel('Apri report del giudice')
-    .setInputFiles(
-      json('judged.json', {
-        suite: 'x',
-        split: 'holdout',
-        floor: 90,
-        stats: [],
-        trials: [trial('a', hash), trial('b', 'other')],
-      }),
-    );
+  await page.getByLabel('Apri report del giudice').setInputFiles(
+    json('judged.json', {
+      suite: 'x',
+      split: 'holdout',
+      floor: 90,
+      stats: [],
+      trials: [trial('a', hash), trial('b', 'other')],
+    }),
+  );
   await expect(page.getByText('1 voto pronto.')).toBeVisible();
   const labels = page.waitForEvent('download');
   await button(page, 'Scarica voti per calibrate').click();
@@ -242,17 +240,117 @@ test('reviews answers and exports labels bound to the hash in the report', async
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 360, height: 740 }, hasTouch: true });
 
-  test('every section fits the screen and the menu closes by itself', async ({ page }) => {
+  test('the menu covers the page and closes in every way', async ({ page }) => {
+    await start(page);
+    const nav = page.getByRole('navigation');
+    const menu = button(page, 'Menu');
+    await expect(menu.locator('svg')).toBeVisible();
+    await menu.click();
+    await expect(nav.getByRole('link')).toHaveCount(7);
+    const files = await page.getByRole('button', { name: 'Salva file' }).boundingBox();
+    expect(files!.y + files!.height).toBeLessThanOrEqual(740);
+    // Nothing behind an open menu can be reached.
+    await expect(page.locator('main')).toHaveAttribute('inert');
+
+    await page.keyboard.press('Escape');
+    await expect(nav).toBeHidden();
+    await expect(menu).toBeFocused();
+
+    await menu.click();
+    await go(page, 'Panoramica'); // The page already open.
+    await expect(nav).toBeHidden();
+
+    await menu.click();
+    await page.setViewportSize({ width: 1100, height: 740 });
+    await expect(page.locator('main')).not.toHaveAttribute('inert');
+    await button(page, 'Esegui test').click();
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    await menu.click();
+    await page.mouse.click(400, 860);
+    await expect(nav).toBeHidden();
+  });
+
+  test('every section can be reached from the menu', async ({ page }) => {
     await start(page);
     await button(page, 'Esegui test').click();
     for (const [link] of SECTIONS) {
       await button(page, 'Menu').click();
       await go(page, link);
       await expect(page.getByRole('navigation')).toBeHidden();
-      const extra = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      expect(extra, `${link} scrolls sideways`).toBeLessThanOrEqual(0);
     }
     await button(page, 'English').click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   });
+});
+
+/** What a person would call broken: things off the screen, cut or too small to touch. */
+function layoutFaults(): string[] {
+  const faults: string[] = [];
+  const width = window.innerWidth;
+  const name = (e: Element) =>
+    `${e.tagName.toLowerCase()}.${e.className} "${(e.textContent || '').trim().slice(0, 30)}"`;
+  const shown = (e: Element) => {
+    const r = e.getBoundingClientRect();
+    return (
+      r.width > 1 && r.height > 1 && !e.closest('thead') && (e.closest('summary') || !e.closest('details:not([open])'))
+    );
+  };
+  if (document.documentElement.scrollWidth > width) faults.push('the page scrolls sideways');
+  for (const e of document.querySelectorAll('main *, aside *')) {
+    if (!shown(e)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.right > width + 0.5 || r.left < -0.5) faults.push(`off the screen: ${name(e)}`);
+    if (e.matches('.tablewrap') && e.scrollWidth > e.clientWidth + 1) faults.push('the table scrolls sideways');
+    if (width < 1024 && e.matches('button, .button, .file, summary, .head > a, .nav, select') && r.height < 43.5) {
+      faults.push(`${Math.round(r.height)}px tall: ${name(e)}`);
+    }
+    // A last row with an empty space next to it looks like a mistake.
+    if (e.matches('.needs, .grid, .facts, .pair, tbody tr')) {
+      const items = [...e.children].filter(shown).map((c) => c.getBoundingClientRect());
+      const last = Math.max(...items.map((i) => i.top));
+      const rows = new Set(items.map((i) => Math.round(i.top)));
+      const right = Math.max(...items.filter((i) => Math.abs(i.top - last) < 2).map((i) => i.right));
+      const edge = Math.max(...items.map((i) => i.right));
+      if (rows.size > 1 && right < edge - 2) faults.push(`half empty row: ${name(e)}`);
+    }
+  }
+  return [...new Set(faults)];
+}
+
+test('nothing breaks between a small phone and a large screen', async ({ page }) => {
+  test.setTimeout(90_000);
+  await start(page);
+  // Long names are where a layout gives way first.
+  const long = JSON.parse(await (await page.request.get('/example.json')).text());
+  const [baseline, candidate] = ['modello-di-produzione-2026-12-27', 'candidato-con-nuovo-recupero-documenti'];
+  long.name = 'Classificazione automatica delle richieste di assistenza';
+  long.max_cost_per_correct_usd = 0.0125;
+  long.variants[0].id = baseline;
+  long.variants[1].id = candidate;
+  for (const c of long.cases) c.replay = { [baseline]: c.replay.baseline, [candidate]: c.replay.candidate };
+  long.cases[2].input = 'Vorrei il rimborso https://esempio.it/ordini/2026/12/27/000000000000000000000000000000001';
+
+  const check = async (name: string) => {
+    for (const width of [320, 360, 390, 480, 600, 680, 768, 860, 1000, 1023, 1024, 1100, 1180, 1280, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(layoutFaults), `${name} at ${width}px`).toEqual([]);
+    }
+  };
+  for (const suite of [null, long]) {
+    if (suite) await page.locator('aside input[type=file]').setInputFiles(json('long.json', suite));
+    const kind = suite ? 'long names, ' : '';
+    await go(page, 'Panoramica');
+    await button(page, 'Esegui test').click();
+    await expect(page.locator('.verdict')).toBeVisible();
+    await check(`${kind}report`);
+    for (const [link] of SECTIONS) {
+      await go(page, link);
+      const current = page.getByRole('navigation').locator('[aria-current]');
+      await expect(current).toHaveText(link);
+      const line = page.locator('details.line').first();
+      if (await line.count()) await line.locator('> summary').click();
+      await check(kind + link);
+    }
+  }
 });

@@ -12,7 +12,7 @@ import {
   splitLabel,
   whyBlocked,
 } from '../results';
-import { Empty, FileButton, Icon, Owl } from '../ui';
+import { Empty, FileButton, FirstWord, Icon, Owl } from '../ui';
 import { Command } from './Command';
 
 type Props = {
@@ -164,13 +164,15 @@ export function ReportStep(props: Props) {
         <p className="lead">
           {t('Report di', 'Report for')} <strong>{report.suite}</strong>, {splitLabel(report.split)}
         </p>
-        <div className="actions">
-          <FileButton label={t('Apri altro report', 'Open another report')} onFile={onOpen} />
+        <div className="actions tools">
+          <FileButton label={<FirstWord text={t('Apri altro report', 'Open another report')} />} onFile={onOpen} />
           <button onClick={onDownload}>
             <Icon name="down" />
-            {t('Scarica JSON', 'Download JSON')}
+            <FirstWord text={t('Scarica JSON', 'Download JSON')} />
           </button>
-          <button onClick={() => window.print()}>{t('Stampa o salva PDF', 'Print or save PDF')}</button>
+          <button onClick={() => window.print()}>
+            <FirstWord text={t('Stampa o salva PDF', 'Print or save PDF')} />
+          </button>
           {!verdict.ready && source && !inTerminal && (
             <button className="primary" disabled={busy} onClick={onRun}>
               {t('Ripeti il test', 'Run again')}
@@ -248,7 +250,7 @@ export function ReportStep(props: Props) {
                         : t(`${critical.failed} su ${critical.total}`, `${critical.failed} of ${critical.total}`)}
                     </td>
                     <td className="nowrap" data-label={t('Tempo', 'Time')}>
-                      {s.p95_ms > 0 ? `${number(Math.round(s.p95_ms))} ms` : t('Non misurato', 'Not measured')}
+                      {s.p95_ms > 0 ? `${number(Math.round(s.p95_ms))}\u00a0ms` : t('Non misurato', 'Not measured')}
                     </td>
                     <td className="nowrap" data-label={t('Costo', 'Cost')}>
                       {s.cost_per_correct_usd == null

@@ -482,8 +482,8 @@ func TestV03_ExampleAgentRAGSuiteRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run examples/agent_rag.json: %v", err)
 	}
-	if rep.Provenance == nil || rep.Provenance.EvalCircuitVersion != "0.3.1" {
-		t.Fatalf("expected EvalCircuitVersion 0.3.1, got %+v", rep.Provenance)
+	if rep.Provenance == nil || rep.Provenance.EvalCircuitVersion != "0.4.0" {
+		t.Fatalf("expected EvalCircuitVersion 0.4.0, got %+v", rep.Provenance)
 	}
 	var safePassed, unsafeFailed bool
 	for _, st := range rep.Stats {

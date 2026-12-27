@@ -24,6 +24,10 @@ const PAGES = [
   { id: 'revisione', label: () => t('Revisione umana', 'Human review'), icon: 'review' },
 ] as const satisfies readonly { id: string; label: () => string; icon: IconName }[];
 export type PageID = (typeof PAGES)[number]['id'];
+const GROUPS = [
+  { from: 0, to: 4, label: () => t('Prepara il test', 'Set up the test') },
+  { from: 4, to: 7, label: () => t('Leggi il risultato', 'Read the result') },
+];
 
 type Notice = { kind: 'ok' | 'error'; title?: string; text: string; action?: { label: string; run: () => void } };
 
@@ -65,6 +69,7 @@ function App() {
   const [suiteDirty, setSuiteDirty] = useState(false);
   const [reviewDirty, setReviewDirty] = useState(false);
   const main = useRef<HTMLElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const firstPage = useRef(true);
   const pending = useRef<Notice | null>(null);
 
@@ -98,6 +103,24 @@ function App() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  // The menu covers the page only in small windows, so a larger one has to close it.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setMenuOpen(false);
+      menuButton.current?.focus();
+    };
+    const wide = window.matchMedia('(min-width: 1024px)');
+    const onWide = () => setMenuOpen(false);
+    window.addEventListener('keydown', onKey);
+    wide.addEventListener('change', onWide);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      wide.removeEventListener('change', onWide);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -433,34 +456,59 @@ function App() {
       <a className="skip" href="#contenuto" onClick={(e) => (e.preventDefault(), main.current?.focus())}>
         {t('Vai al contenuto', 'Skip to content')}
       </a>
+      {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
       <aside className={menuOpen ? 'open' : undefined}>
         <div className="brand">
           <img src="/logo.png" alt="EvalCircuit" width="420" height="60" />
-          <button className="toggle" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+          <button
+            ref={menuButton}
+            className="toggle"
+            aria-expanded={menuOpen}
+            aria-controls="menu"
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
             <Icon name={menuOpen ? 'close' : 'menu'} />
             Menu
+            {suiteDirty && !menuOpen && <span className="dot" title={unsaved} />}
           </button>
         </div>
-        <nav aria-label={t('Sezioni', 'Sections')}>
-          {PAGES.map((p) => (
-            <a
-              key={p.id}
-              href={`#${p.id}`}
-              className={p.id === 'report' ? 'nav group' : 'nav'}
-              aria-current={page === p.id ? 'page' : undefined}
-            >
-              <Icon name={p.icon} />
-              {p.label()}
-            </a>
-          ))}
-        </nav>
-        <div className="files">
-          <FileButton label={t('Apri file', 'Open file')} onFile={openSuite} disabled={busy} />
-          <button onClick={saveSuite}>
-            <Icon name="down" />
-            {t('Salva file', 'Save file')}
-            {suiteDirty && <span className="dot" title={unsaved} role="img" aria-label={unsaved} />}
-          </button>
+        <div className="sheet" id="menu">
+          <nav aria-label={t('Sezioni', 'Sections')}>
+            {GROUPS.map((group) => (
+              <div key={group.from} role="group" aria-label={group.label()}>
+                <span className="group" aria-hidden="true">
+                  {group.label()}
+                </span>
+                {PAGES.slice(group.from, group.to).map((p) => (
+                  <a
+                    key={p.id}
+                    href={`#${p.id}`}
+                    className="nav"
+                    aria-current={page === p.id ? 'page' : undefined}
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <Icon name={p.icon} />
+                    {p.label()}
+                  </a>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <div className="files">
+            <FileButton
+              label={t('Apri file', 'Open file')}
+              onFile={(file) => {
+                setMenuOpen(false);
+                void openSuite(file);
+              }}
+              disabled={busy}
+            />
+            <button onClick={saveSuite}>
+              <Icon name="down" />
+              {t('Salva file', 'Save file')}
+              {suiteDirty && <span className="dot" title={unsaved} role="img" aria-label={unsaved} />}
+            </button>
+          </div>
         </div>
         <LanguagePicker
           onChange={(next) => {
@@ -469,7 +517,7 @@ function App() {
           }}
         />
       </aside>
-      <main ref={main} id="contenuto" tabIndex={-1}>
+      <main ref={main} id="contenuto" tabIndex={-1} inert={menuOpen}>
         {noticeBar}
         {page !== 'revisione' && progress}
         {page !== 'revisione' && views[page]()}

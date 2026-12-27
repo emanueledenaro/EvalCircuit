@@ -122,7 +122,7 @@ func BuildOTLPPayload(rep eval.Report) OTLPPayload {
 	}
 	traceID := deterministicID(fmt.Sprintf("%s/%s/%d", rep.Suite, rep.DatasetHash, baseNano), 16)
 	rootSpanID := deterministicID("root/"+traceID, 8)
-	version := "0.3.1"
+	version := "0.4.0"
 	if rep.Provenance != nil && rep.Provenance.EvalCircuitVersion != "" {
 		version = rep.Provenance.EvalCircuitVersion
 	}

@@ -193,7 +193,9 @@ export function DatasetStep({ suite, onChange, onRemoved, onOpen }: Props) {
                         setOpen(open === i ? null : i);
                       }}
                     >
-                      <span className="id">{c.id}</span>
+                      <span className="id" title={c.id}>
+                        {c.id}
+                      </span>
                       <span className="question">{caseQuestion(c)}</span>
                       <span className="split">{splitLabel(c.split)}</span>
                       <span className={c.critical ? 'critical-tag' : 'split'}>

@@ -2,13 +2,15 @@
 
 EvalCircuit includes an MCP server. MCP is the protocol that lets an
 assistant such as Claude, Codex or Cursor call the tools of another
-program. With it you can describe a process in plain words and ask the
-assistant to write the test, check the cases and explain what failed.
+program. With it the assistant helps you set up a test one question at a
+time, tells you what is wrong and how to fix it, runs the test and
+explains the result.
 
-The server works only on answers you already recorded. It cannot open
-network connections, read credentials, spend money, write files or
-approve a release. To test a live model, the assistant prepares the
-command and you run it.
+As installed below, the server works on answers you already recorded. It
+opens no connection and touches no file. You can give it [one
+folder](#give-it-a-folder) and [some models](#let-it-call-real-models),
+with a spending limit. It can never show your keys to the assistant, sign a
+report or approve a release. Those stay with you.
 
 ## Before you start
 
@@ -78,26 +80,80 @@ cannot reach it.
 
 ## A first conversation
 
-> Use EvalCircuit to design a test for the program that reads our
-> purchase orders. A missing quantity must stay empty. Ask me for the
-> examples you need.
+> Help me set up a test with EvalCircuit for the program that reads our
+> purchase orders.
 
-The assistant should ask you for real cases and for the right answers.
-If it invents them, stop it: a test made of invented answers measures
-nothing.
+The assistant asks one thing at a time: what the program does, some real
+examples with the right answers, what makes an answer right, how many
+must be right, and what your program answered. When everything is there it
+shows you the cases and asks you to confirm the right answers.
+
+Only you know the right answers. If the assistant invents them, stop it: a
+test made of invented answers measures nothing.
+
+## Give it a folder
+
+Without a folder, every suite and report passes through the conversation,
+which works for small tests only. With a folder the assistant uses file
+names, and the reply holds just a short summary.
+
+```sh
+claude mcp add evalcircuit -- /full/path/to/evalcircuit mcp --dir /full/path/to/tests
+```
+
+In a JSON configuration, add the same words to `args`:
+`["mcp", "--dir", "/full/path/to/tests"]`.
+
+The server sees only the `.json` files in that folder and in those inside
+it, not hidden files or links that lead outside. It never replaces a
+report. It replaces a suite only when the assistant asks for it
+explicitly. The interface opens the same files with **Open file**.
+
+## Let it call real models
+
+This costs money, so you choose everything when you start the server:
+
+```sh
+claude mcp add evalcircuit -- /full/path/to/evalcircuit mcp \
+  --dir /full/path/to/tests \
+  --allow-network --allow-official-anthropic \
+  --bind-key ANTHROPIC_API_KEY@api.anthropic.com=ANTHROPIC_API_KEY \
+  --model "<model>=<input price>/<output price>" \
+  --max-budget-usd 2
+```
+
+`--model` is a model the assistant may use, with its price in USD per
+million tokens. Copy the prices from your provider. They replace any price
+written in the suite. Repeat the option for each model, including the one
+used as a judge. For OpenAI-compatible services use `--allow-host` instead
+of `--allow-official-anthropic`, as in the `run` command.
+
+The assistant first gets the highest possible cost, without spending, and
+has to show it to you. It starts only when it declares that you agreed to
+that amount. When a call fails, the highest cost is counted. The limit covers
+the whole time the server runs, but **a new conversation starts a new server
+with a new limit**. Set a limit on your provider's side too.
+
+A program of your own, called with the `http` provider, has a cost nobody
+can know in advance. The assistant prepares the command and you run it.
 
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
+| `setup_guide` | Reads the draft at any stage and returns the next question for you, every problem with its fix, and at the end the right answers to confirm |
+| `explain_graders` | Explains the eleven checks: what each looks at, when to use it, its limits, with a good and a bad answer |
 | `eval_blueprint` | Returns the steps for designing a test and a small valid suite to start from |
 | `validate_suite` | Checks a suite and reports what is wrong with it |
 | `check_dataset_quality` | Looks for repeated inputs, cases shared by `dev` and `holdout`, missing critical cases and small samples |
-| `run_replay` | Evaluates recorded answers, optionally against a previous report and human reviews |
+| `run_replay` | Evaluates recorded answers, optionally against a previous report and human reviews, and says how far to trust the result |
 | `diagnose_failures` | Groups the failures in a report by variant, category, grader and kind of error |
 | `diff_reports` | Lists the cases that got worse or better between two compatible reports |
 | `calibrate_judge` | Compares the verdicts of an AI judge with human reviews |
 | `production_handoff` | Writes the commands for signing a baseline and for checking a release |
+| `list_files` | Lists the suites, reports and reviews in the folder. Only with `--dir` |
+| `save_suite` | Saves the suite, even as a draft. Only with `--dir` |
+| `run_live` | Runs the test on the models you allowed. Only with `--allow-network` |
 
 There is also a prompt, `design_business_eval`, which starts the
 conversation above, and a resource, `evalcircuit://schema/suite-v1`, with
@@ -105,13 +161,13 @@ the same starting suite returned by `eval_blueprint`.
 
 ## Limits
 
-* The tools exchange JSON text, not file names. The assistant has to pass
-  the whole suite or report. A report with 800 trials is about 280 KB,
-  more than most assistants can handle in one message. Use the command
-  line for large suites.
-* `run_replay` accepts at most 1000 trials, and each JSON document at most
-  4 MB.
+* Without `--dir`, `run_replay` accepts at most 1000 trials and each JSON
+  text at most 4 MB. With it, a file can be 64 MB and a suite can have
+  100,000 trials.
+* `run_live` cannot sign its report, so the report cannot pass the release
+  check in `production_handoff`. That run is yours.
+* The assistant declares that you agreed to a cost. The server cannot check
+  it. Keep the permission request of your client on for `run_live`.
 * Run history and drift are available only from the command line.
-* The starting suite uses the `exact` grader. For agents and answers based
-  on documents, show the assistant
+* For agents and answers based on documents, show the assistant
   [agent_rag.json](../examples/agent_rag.json).

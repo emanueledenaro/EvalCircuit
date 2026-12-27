@@ -4,6 +4,9 @@
   pale yellow = messages, green = right, red = wrong or blocked.
   Text sizes: 14 16 18 22 28 38. Spaces: 4 8 12 16 24 32 48.
   Cut corners, like the owl's head, only on menu, main action, vote and result.
+
+  Screens: the menu follows the window, everything in main follows the width of main,
+  because the menu takes 248px of it. Groups fill their rows: no item is left alone.
 */
 :root {
   --yellow: #ffd204;
@@ -22,6 +25,7 @@
   --red: #a92c1b;
   --red-soft: #fcebe7;
   --title: 'Saira Variable', Saira, sans-serif;
+  --gutter: 48px;
   color-scheme: light;
 }
 
@@ -72,6 +76,12 @@ h2 {
 h3 {
   font-size: 18px;
   line-height: 1.35;
+}
+h1,
+h2,
+h3,
+p {
+  overflow-wrap: anywhere;
 }
 p {
   text-wrap: pretty;
@@ -251,11 +261,12 @@ aside {
   position: sticky;
   top: 0;
   height: 100vh;
+  height: 100dvh;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 32px;
-  padding: 28px 16px 16px;
+  padding: 28px 16px 16px max(16px, env(safe-area-inset-left));
   background: var(--black);
   color: var(--white);
 }
@@ -269,11 +280,24 @@ aside img,
   width: 204px;
   height: auto;
 }
+.sheet {
+  display: contents;
+}
 aside nav {
   flex: 1;
+}
+aside nav > div {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+aside nav > div + div {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #2e2e2c;
+}
+aside nav .group {
+  display: none;
 }
 .nav {
   display: flex;
@@ -295,19 +319,6 @@ aside nav {
   background: var(--yellow);
   color: var(--black);
   font-weight: 650;
-}
-.nav.group {
-  margin-top: 33px;
-  position: relative;
-}
-.nav.group::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -17px;
-  height: 1px;
-  background: #2e2e2c;
 }
 .toggle {
   display: none;
@@ -370,13 +381,15 @@ aside .files .file:focus-within {
   border-radius: 2px;
 }
 main {
+  container: page / inline-size;
   display: flex;
   flex-direction: column;
   gap: 32px;
   min-width: 0;
   width: 100%;
   max-width: 1240px;
-  padding: 40px 48px 48px;
+  margin-inline: auto;
+  padding: 40px var(--gutter) 48px;
 }
 main > div:empty {
   display: none;
@@ -432,6 +445,13 @@ main > div > section {
   gap: 12px 16px;
   align-items: center;
   justify-content: space-between;
+}
+/* Tall enough for a finger, without moving the lines around it. */
+.head > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-block: -10px;
 }
 .row {
   display: flex;
@@ -547,6 +567,19 @@ main > div > .panel {
   background: var(--ink);
   animation: working 1.4s ease-in-out infinite alternate;
 }
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes unfold {
+  from {
+    clip-path: inset(0 0 100%);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
 @keyframes working {
   to {
     transform: translateX(150%);
@@ -593,6 +626,9 @@ details.more > * + * {
 details.more > p {
   max-width: 80ch;
 }
+details.inner > .grid {
+  margin-top: 8px;
+}
 details.inner > summary {
   display: inline-flex;
   align-items: center;
@@ -611,15 +647,13 @@ details.inner > summary {
 }
 .segments {
   display: flex;
-  gap: 4px;
-  min-height: 48px;
-  padding: 4px;
+  gap: 2px;
+  padding: 2px;
   border-radius: 8px;
   background: var(--track);
 }
 .segments button {
   flex: 1 1 auto;
-  min-height: 40px;
   border: 0;
   background: transparent;
 }
@@ -639,7 +673,8 @@ details.inner > summary {
 }
 .needs {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -763,12 +798,12 @@ dt {
 /* Forms */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 24px;
   align-items: start;
 }
 .grid.three {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .field {
   display: flex;
@@ -999,6 +1034,10 @@ tbody td {
   padding: 16px;
   border-top: 1px solid var(--hair);
 }
+tbody th {
+  min-width: 120px;
+  overflow-wrap: anywhere;
+}
 td small {
   display: block;
   max-width: 34ch;
@@ -1062,7 +1101,8 @@ td small {
 }
 .pair {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   gap: 12px;
 }
 .pair > div {
@@ -1090,7 +1130,7 @@ td small {
 }
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px 24px;
 }
 .facts dd {
@@ -1148,7 +1188,8 @@ td small {
 }
 .command pre {
   width: 100%;
-  overflow-x: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   padding: 16px 24px;
   border-radius: 6px;
   background: var(--black);
@@ -1170,7 +1211,7 @@ td small {
 }
 .judge {
   display: grid !important;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 24px 48px !important;
   padding: 32px;
 }
@@ -1193,7 +1234,7 @@ td small {
 }
 .vote {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
 .vote button {
@@ -1256,46 +1297,139 @@ kbd {
   width: auto;
 }
 
-/* Phone and small windows */
-@media (max-width: 860px) {
+/* The menu moves on top when the window cannot hold it next to the content. */
+@media (max-width: 1279px) {
+  :root {
+    --gutter: 32px;
+  }
+}
+@media (max-width: 1023px) {
   .shell {
     display: block;
   }
   aside {
     z-index: 6;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0 8px;
     height: auto;
-    max-height: 100vh;
-    gap: 0;
-    padding: 8px 8px 8px 16px;
+    overflow: visible;
+    padding: 8px max(var(--gutter), env(safe-area-inset-right)) 8px max(var(--gutter), env(safe-area-inset-left));
   }
   .brand {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    display: contents;
   }
   aside img {
-    width: 140px;
+    grid-row: 1;
+    grid-column: 1;
+    width: 160px;
   }
-  .toggle {
-    display: inline-flex;
-    border-color: transparent;
-  }
-  aside nav,
-  aside .files {
-    display: none;
-  }
-  aside.open nav,
-  aside.open .files {
-    display: flex;
-    padding: 8px 8px 8px 0;
-  }
-  /* Only the flags fit next to the menu button. The names stay readable by screen readers. */
   .languages {
-    position: absolute;
-    top: 8px;
-    right: 104px;
+    grid-row: 1;
+    grid-column: 2;
     display: flex;
     margin: 0;
+  }
+  .toggle {
+    grid-row: 1;
+    grid-column: 3;
+    display: inline-flex;
+    margin-right: -8px;
+    padding: 0 8px;
+    border-color: transparent;
+  }
+  .toggle .dot {
+    margin-left: -2px;
+    outline: 0;
+  }
+
+  /* The open menu lies over the page, which stays where it was. */
+  html:has(aside.open) {
+    overflow: hidden;
+  }
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 5;
+    background: rgb(13 13 13 / 0.6);
+    animation: appear 0.16s ease-out;
+  }
+  .sheet {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    display: none;
+    flex-direction: column;
+    max-height: calc(100vh - 60px);
+    max-height: calc(100dvh - 60px);
+    border-top: 1px solid #2e2e2c;
+    background: var(--black);
+  }
+  aside.open .sheet {
+    display: flex;
+    animation: unfold 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  /* What prepares the test on the left, what reads the result on the right. */
+  aside nav {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 32px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 24px var(--gutter);
+  }
+  aside nav > div + div {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  aside nav .group {
+    display: block;
+    padding: 0 12px 4px;
+    color: #a5a69f;
+    font-size: 14px;
+  }
+  .nav {
+    min-height: 48px;
+    font-size: 18px;
+  }
+  aside .files {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 32px;
+    padding: 16px var(--gutter) max(16px, env(safe-area-inset-bottom));
+    border-top: 1px solid #2e2e2c;
+  }
+  aside .files .file,
+  aside .files button {
+    justify-content: center;
+    min-height: 48px;
+  }
+  .files .dot {
+    margin-left: 0;
+  }
+  main {
+    padding: 32px max(var(--gutter), env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom))
+      max(var(--gutter), env(safe-area-inset-left));
+  }
+}
+@media (max-width: 599px) {
+  :root {
+    --gutter: 16px;
+  }
+  aside {
+    gap: 0 4px;
+  }
+  aside img {
+    width: 100%;
+    max-width: 136px;
+  }
+  /* Only the flags fit next to the menu button. The names stay readable by screen readers. */
+  .languages button {
+    position: relative;
+    width: 44px;
   }
   .languages span {
     position: absolute;
@@ -1304,16 +1438,143 @@ kbd {
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .languages button {
-    width: 44px;
+  /* On a phone the menu takes the whole screen, with the files under the thumb. */
+  .sheet {
+    height: calc(100vh - 60px);
+    height: calc(100dvh - 60px);
+  }
+  aside nav {
+    grid-template-columns: 1fr;
+    align-content: start;
+    gap: 24px;
+    padding-block: 20px;
+  }
+  aside .files {
+    gap: 12px;
   }
   main {
-    gap: 24px;
-    padding: 24px 16px 32px;
+    padding-top: 24px;
   }
-  main > div:has(> .top) {
-    gap: 24px;
+}
+
+/* Short screens, such as a phone on its side: the whole menu still fits. */
+@media (max-width: 1023px) and (max-height: 600px) {
+  aside nav {
+    gap: 12px 32px;
+    padding-block: 12px;
   }
+  aside nav > div {
+    gap: 0;
+  }
+  .nav {
+    min-height: 44px;
+  }
+  aside .files {
+    padding-block: 8px max(8px, env(safe-area-inset-bottom));
+  }
+}
+
+/* Content between a phone and a full page */
+@container page (min-width: 640px) and (max-width: 879px) {
+  .needs:has(> :nth-child(5)) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-flow: row;
+  }
+  .needs:has(> :nth-child(5)) > li {
+    grid-column: span 2;
+  }
+  .needs:has(> :nth-child(5)) > :nth-child(n + 4) {
+    grid-column: span 3;
+  }
+}
+@container page (max-width: 879px) {
+  .needs li {
+    padding-inline: 16px;
+  }
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .facts > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+@container page (min-width: 640px) and (max-width: 799px) {
+  .tools:has(> :nth-child(4)) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+}
+@container page (max-width: 799px) {
+  .grid.three {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid.three > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  /* Each row of the table becomes a card, with the name of the column above the value. */
+  .tablewrap {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+  table,
+  tbody {
+    display: block;
+  }
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  tr {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px 16px;
+    padding: 16px 24px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--white);
+  }
+  tr:has(.score) {
+    grid-template-columns: 2fr 1.4fr 1fr 1fr;
+  }
+  tr + tr {
+    margin-top: 12px;
+  }
+  tbody th,
+  tbody td {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+  tbody th,
+  tr:has(.score) td:last-child {
+    grid-column: 1 / -1;
+  }
+  tbody th {
+    font-size: 18px;
+  }
+  tbody td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 14px;
+  }
+  td small {
+    max-width: none;
+  }
+  .score {
+    min-width: 0;
+  }
+}
+
+/* Content on a phone, or next to the menu in a narrow window */
+@container page (max-width: 639px) {
   h1 {
     font-size: 28px;
   }
@@ -1330,14 +1591,57 @@ kbd {
   .finish > .primary {
     width: 100%;
   }
-  .segments button {
-    padding: 0 8px;
+  /* Buttons share the row, so none is left alone at half width. */
+  .actions {
+    width: 100%;
+  }
+  .actions > * {
+    flex: 1 1 auto;
+  }
+  /* The result comes first on a phone: the tools of the report take one row. */
+  .tools {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px 8px;
+  }
+  .tools > * {
+    padding: 0 4px;
+  }
+  .tools > .primary {
+    grid-column: 1 / -1;
+  }
+  .rest {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .notice {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 8px 8px 8px 16px;
+  }
+  .notice.error {
+    padding-block: 16px;
+  }
+  .notice > .plain {
+    grid-area: 1 / 2;
+    align-self: start;
+  }
+  .notice > :not(div, .plain) {
+    grid-column: 1 / -1;
+    margin-right: 8px;
   }
   .needs {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row;
   }
   .needs li {
-    padding: 16px 12px;
+    padding: 16px;
+  }
+  .needs > li:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .panel,
   .editor {
@@ -1351,6 +1655,9 @@ kbd {
   }
   .steps .intro,
   .steps li {
+    padding: 16px;
+  }
+  .command pre {
     padding: 16px;
   }
   details.more > summary {
@@ -1400,67 +1707,101 @@ kbd {
     min-width: 0;
     font-size: 14px;
   }
-  .tablewrap {
-    overflow: visible;
-    border: 0;
-    background: transparent;
+  .id,
+  .split.wide {
+    flex-shrink: 1;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
-  table,
-  tbody,
-  tr {
-    display: block;
+  .judge {
+    grid-template-columns: 1fr;
+    padding: 20px 16px;
   }
-  thead {
+  .facts,
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  kbd {
+    display: none;
+  }
+}
+@container page (max-width: 519px) {
+  .grid.three,
+  .pair {
+    grid-template-columns: 1fr;
+    grid-auto-flow: row;
+  }
+  tr,
+  tr:has(.score) {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 16px;
+  }
+  tbody td {
+    flex-flow: row wrap;
+    gap: 0 12px;
+    align-items: baseline;
+    text-align: right;
+  }
+  tbody td::before {
+    font-size: 16px;
+    text-align: left;
+  }
+  td small {
+    flex-basis: 100%;
+    text-align: left;
+  }
+  .score {
+    flex: 1;
+    max-width: 190px;
+  }
+  /* Next case takes the whole last row, under the thumb. */
+  .pager {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .pager label {
+    justify-content: flex-end;
+  }
+  .pager select {
+    min-width: 0;
+  }
+  .pager .primary {
+    grid-column: 1 / -1;
+  }
+}
+@container page (max-width: 459px) {
+  .tools .icon {
+    display: none;
+  }
+  .pager label > span {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-  tr {
-    padding: 16px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--white);
+  .pager select {
+    padding: 8px 4px 8px 8px;
   }
-  tr + tr {
-    margin-top: 12px;
+  .pager > button {
+    padding: 0 12px;
   }
-  tbody th,
-  tbody td {
-    display: flex;
-    gap: 12px;
-    justify-content: space-between;
-    padding: 4px 0;
-    border: 0;
-    text-align: right;
+  .segments:has(> :nth-child(4)) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
   }
-  tbody td::before {
-    content: attr(data-label);
-    color: var(--muted);
-    text-align: left;
+  .segments button {
+    gap: 6px;
+    padding: 0 4px;
   }
-  tbody th {
-    font-size: 18px;
-  }
-  td:has(small) {
-    flex-wrap: wrap;
-  }
-  td small {
-    flex-basis: 100%;
-    max-width: none;
-    text-align: left;
-  }
-  .score {
-    flex: 1;
+}
+@container page (max-width: 319px) {
+  .segments span {
     min-width: 0;
-    max-width: 190px;
-  }
-  .judge {
-    padding: 20px 16px;
-  }
-  kbd {
-    display: none;
+    padding: 0;
+    background: none;
   }
 }
 

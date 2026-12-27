@@ -39,8 +39,19 @@ export function Owl() {
   );
 }
 
+/** On a phone only the first word shows. Screen readers always get the whole text. */
+export function FirstWord({ text }: { text: string }) {
+  const cut = text.indexOf(' ');
+  return (
+    <span>
+      {text.slice(0, cut)}
+      <span className="rest">{text.slice(cut)}</span>
+    </span>
+  );
+}
+
 export function FileButton(props: {
-  label: string;
+  label: ReactNode;
   onFile: (file: File) => void;
   disabled?: boolean;
   primary?: boolean;

@@ -50,11 +50,12 @@ results and can compare them with a previous run.
 
 ## Status
 
-Version 0.3.1 includes a command line program, a local web interface and
+Version 0.4.0 includes a command line program, a local web interface and
 an MCP server. See the [list of releases](https://github.com/emanueledenaro/EvalCircuit/releases).
 The CLI can use saved responses, Anthropic, OpenAI-compatible chat endpoints
-or an HTTP service of your own. The web interface and MCP server work
-offline. Reports, run history and audit logs are ordinary files.
+or an HTTP service of your own. The web interface works
+offline, and so does the MCP server unless you allow it some models.
+Reports, run history and audit logs are ordinary files.
 
 The examples are synthetic. Their scores illustrate how the program
 works. They tell you nothing about the relative merits of the models
@@ -234,7 +235,7 @@ external service.
 See the [operations guide](docs/operations.md) for signed baselines,
 cost limits, history, dashboard roles, audit verification and Docker.
 
-To design tests with Claude, Codex or Cursor, see the
+Claude, Codex or Cursor can guide you through setting up a test: see the
 [MCP guide](docs/mcp.md).
 
 ## Development
