@@ -50,7 +50,7 @@ results and can compare them with a previous run.
 
 ## Status
 
-Version 0.3.1 includes a command line program, a local web interface and
+Version 0.4.0 includes a command line program, a local web interface and
 an MCP server. See the [list of releases](https://github.com/emanueledenaro/EvalCircuit/releases).
 The CLI can use saved responses, Anthropic, OpenAI-compatible chat endpoints
 or an HTTP service of your own. The web interface works
