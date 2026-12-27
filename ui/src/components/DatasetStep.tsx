@@ -64,9 +64,9 @@ export function DatasetStep({ suite, onChange }: Props) {
     <div className="card">
       <div className="row">
         <div>
-          <h2>03 Dataset e approvazione umana</h2>
+          <h2>Casi e risposte attese</h2>
           <p className="muted">
-            Tieni dev e holdout rigorosamente separati. Marca i casi critici di business e fai
+            Usa casi diversi per sviluppo (dev) e verifica (holdout). Fai
             approvare le risposte attese da un referente umano.
           </p>
         </div>

@@ -41,7 +41,7 @@ export function MethodsStep({ suite, onUpdate }: Props) {
   return (
     <>
       <div className="card">
-        <h2>04 Varianti e modelli</h2>
+        <h2>Varianti e modelli</h2>
         <p className="muted">
           Confronta prompt diversi prima di passare a un modello più costoso. Usa riferimenti
           chiave (<code>key_env</code>), mai segreti in chiaro nel JSON.
@@ -220,7 +220,7 @@ export function MethodsStep({ suite, onUpdate }: Props) {
       <div className="card">
         <div className="row">
           <div>
-            <h2>Metodi di valutazione (Grader)</h2>
+            <h2>Controlli</h2>
             <p className="muted">
               Preferisci grader deterministici. Tutti i grader configurati devono risultare
               corretti perché un trial passi.

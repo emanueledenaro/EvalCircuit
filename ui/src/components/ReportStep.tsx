@@ -18,7 +18,7 @@ export function ReportStep({ suite, report, onDownloadReport, onExportSuite }: P
           <div className="card">
             <div className="row">
               <div>
-                <h2>06 Decisione di rilascio · {report.split}</h2>
+                <h2>Esito della verifica · {report.split}</h2>
                 <p className="muted">
                   Soglia {report.floor}% · Consigliata:{' '}
                   <strong>{report.recommended || 'nessuna variante idonea con costo noto'}</strong>
@@ -28,7 +28,7 @@ export function ReportStep({ suite, report, onDownloadReport, onExportSuite }: P
                 </p>
               </div>
               <span className={report.gate_passed ? 'badge pass' : 'badge fail'}>
-                {report.gate_passed ? 'GATE SUPERATO' : 'GATE BLOCCATO'}
+                {report.gate_passed ? 'SUPERATO' : 'BLOCCATO'}
               </span>
             </div>
 
