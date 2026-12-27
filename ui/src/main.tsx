@@ -1,3 +1,5 @@
+import {Review} from './Review';
+import {Overview,Icon} from './Overview';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DatasetStep } from './components/DatasetStep';
@@ -7,12 +9,13 @@ import { Report, Suite } from './types';
 import './style.css';
 
 const STEPS = [
-  'Processo',
-  'Criteri',
+  'Panoramica',
+  'Soglie',
   'Dataset',
-  'Metodi',
+  'Varianti e controlli',
   'Confronto',
   'Report',
+  'Revisione',
 ];
 
 function downloadJSON(filename: string, value: unknown) {
@@ -26,8 +29,11 @@ function downloadJSON(filename: string, value: unknown) {
 }
 
 function App() {
+  const [brand,setBrand]=useState(0);
+
   const [suite, setSuite] = useState<Suite | null>(null);
   const [step, setStep] = useState(0);
+  useEffect(()=>window.scrollTo(0,0),[step]);
   const [report, setReport] = useState<Report | null>(null);
   const [baseline, setBaseline] = useState<Report | null>(null);
   const [authToken, setAuthToken] = useState('');
@@ -65,7 +71,7 @@ function App() {
         ) {
           throw new Error('File suite non valido (attesa v1)');
         }
-        setSuite(parsed as Suite);
+        setSplit(parsed.cases.some((x:{split:string})=>x.split==="holdout")?"holdout":parsed.cases[0]?.split||"dev");setSuite(parsed as Suite); setBaseline(null); setStep(0);
         setReport(null);
         setMessage('Suite importata correttamente');
       } else if (kind === 'baseline') {
@@ -88,6 +94,7 @@ function App() {
   };
 
   const runReplay = async () => {
+    if(suite.judge){setMessage('Il giudice AI richiede la CLI. Per valutare manualmente i casi apri Revisione.');return}
     setBusy(true);
     setMessage('');
     try {
@@ -120,104 +127,58 @@ function App() {
   return (
     <div className="shell">
       <aside>
-        <div className="brand">
-          <div className="mark">EC</div>
-          <div>
-            <strong>EvalCircuit</strong>
-            <small>AI QUALITY ENGINE</small>
-          </div>
-        </div>
-        <div className="workspace">FLUSSO GUIDATO</div>
-        {STEPS.map((label, idx) => (
-          <button
-            key={label}
-            className={step === idx ? 'nav active' : 'nav'}
-            onClick={() => setStep(idx)}
-          >
-            <span className="num">{idx + 1}</span>
-            {label}
-          </button>
-        ))}
+        <div className="brand"><div className={'identity logo'+brand} role="img" aria-label="EvalCircuit"/></div>
+        <nav aria-label="Valutazione">
+        {STEPS.map((label, idx) => <div key={label}>
+          {idx===0&&<div className="workspace">Configurazione</div>}
+          {idx===4&&<div className="workspace">Analisi</div>}
+          <button disabled={busy} className={step===idx?'nav active':'nav'} aria-current={step===idx?'page':undefined} onClick={()=>setStep(idx)}>
+            <Icon i={idx===6?9:idx}/>{label}{idx===2&&<small>{suite.cases.length}</small>}
+          </button></div>)}
+        </nav>
         <div className="asidefoot">
-          v0.2 · offline-first
-          <br />
-          Nessun servizio cloud richiesto
+          <label className="picker">Identità visiva
+           <select aria-label="Identità visiva" value={brand} onChange={e=>setBrand(Number(e.target.value))}>
+           {['Gufo + lettering','Percorsi','Lettering','Gufo'].map((name,i)=><option value={i} key={i}>{name}</option>)}
+           </select></label>
+          <div className="status"><i/>Replay locale <small>v0.3.0</small></div>
         </div>
       </aside>
-
       <main>
-        <header>
-          <div>
-            <span className="eyebrow">
-              STEP {step + 1} / {STEPS.length} · {STEPS[step].toUpperCase()}
-            </span>
-            <h1>{suite.name || 'Nuova suite'}</h1>
-            <p className="muted">{suite.objective}</p>
+        <header><div className="crumb"><Icon i={step===6?9:step}/> {STEPS[step]}</div>
+          <div className="tools">
+           <button onClick={()=>document.getElementById('loadSuite')?.click()} disabled={busy}><Icon i={7}/>Importa</button>
+           <input hidden id="loadSuite" type="file" accept=".json,application/json" onChange={(e)=>{handleFileImport(e.target.files?.[0],'suite');e.target.value=''}}/>
+           <button onClick={()=>downloadJSON('suite.json',suite)}><Icon i={6}/>Esporta</button>
           </div>
-          <button className="primary" onClick={() => downloadJSON('suite.json', suite)}>
-            Esporta suite.json
-          </button>
         </header>
-
-        <section className="banner info">
-          <strong>Modalità sicura.</strong> La dashboard esegue soltanto replay locali e non può
-          chiamare API a pagamento né leggere segreti.
-        </section>
-
+        <div className="page">
+        {step!==0&&<h1 className="pageTitle">{STEPS[step]} <small>/ {suite.name}</small></h1>}
         {message && (
           <section role="status" className="banner warn">
             {message}
           </section>
         )}
 
-        {step === 0 && (
-          <div className="card">
-            <h2>01 Processo aziendale e risultato atteso</h2>
-            <p className="muted">
-              Parti dal processo reale e dall&apos;impatto di un errore, prima di scegliere modelli o
-              prompt.
-            </p>
-            <div className="grid">
-              <label className="field">
-                <span>Nome suite / processo</span>
-                <input
-                  value={suite.name}
-                  onChange={(e) => updateSuite({ name: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                <span>Obiettivo misurabile</span>
-                <input
-                  value={suite.objective}
-                  onChange={(e) => updateSuite({ objective: e.target.value })}
-                />
-              </label>
-            </div>
-            <div className="divider" />
-            <h3>Riprendi una configurazione esistente</h3>
-            <div className="actions">
-              <label className="file">
-                Importa suite.json
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => handleFileImport(e.target.files?.[0], 'suite')}
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
+        {step===0&&<>
+        <div className="run">
+          <select aria-label="Gruppo da valutare" value={split} onChange={e=>setSplit(e.target.value)}>
+            <option value="holdout">Verifica</option><option value="dev">Sviluppo</option><option value="all">Tutti tranne live</option><option value="live">Live</option>
+          </select>
+          <button className="primary" onClick={runReplay} disabled={busy}><Icon i={8}/>{busy?'In corso…':'Esegui test'}</button>
+        </div>
+        <Overview suite={suite} go={setStep} update={updateSuite}/>
+        </>}
         {step === 1 && (
           <div className="card">
-            <h2>02 Criteri di successo e soglie di rilascio</h2>
+            <h2>Requisiti per il rilascio</h2>
             <p className="muted">
               Le soglie entrano nell&apos;hash della policy: qualsiasi allentamento invalida il
               confronto con la baseline approvata.
             </p>
             <div className="grid triple">
               <label className="field">
-                <span>Accuracy floor (%)</span>
+                <span>Accuratezza minima (%)</span>
                 <input
                   type="number"
                   min={0}
@@ -272,7 +233,7 @@ function App() {
                 />
               </label>
               <label className="field">
-                <span>Worker concorrenti</span>
+                <span>Test in parallelo</span>
                 <input
                   type="number"
                   min={1}
@@ -303,7 +264,7 @@ function App() {
 
         {step === 4 && (
           <div className="card">
-            <h2>05 Confronto tra baseline e candidato</h2>
+            <h2>Confronta le varianti</h2>
             <p className="muted">
               Esegui un replay locale sui casi selezionati oppure importa report reali prodotti
               dalla CLI per analizzare regressioni per singolo caso.
@@ -337,11 +298,11 @@ function App() {
             </div>
             <div className="grid" style={{ marginTop: 12 }}>
               <label className="field">
-                <span>Token Bearer API (solo in memoria, se serve usa --auth-token-env)</span>
+                <span>Token del server locale (facoltativo)</span>
                 <input
                   type="password"
                   autoComplete="off"
-                  placeholder="opzionale su loopback"
+                  placeholder="Solo per server protetti"
                   value={authToken}
                   onChange={(e) => setAuthToken(e.target.value)}
                 />
@@ -372,21 +333,23 @@ function App() {
           />
         )}
 
-        <footer>
+        <div hidden={step!==6}><Review save={downloadJSON}/></div>
+        {step!==0&&step!==6&&<footer>
           <button disabled={step === 0} onClick={() => setStep((s) => s - 1)}>
             Indietro
           </button>
           <button
             className="primary"
             onClick={() =>
-              step < STEPS.length - 1
+              step < 5
                 ? setStep((s) => s + 1)
                 : downloadJSON('suite.json', suite)
             }
           >
-            {step < STEPS.length - 1 ? 'Continua' : 'Esporta suite.json'}
+            {step < 5 ? STEPS[step+1]+' →' : 'Esporta suite.json'}
           </button>
-        </footer>
+        </footer>}
+        </div>
       </main>
     </div>
   );
