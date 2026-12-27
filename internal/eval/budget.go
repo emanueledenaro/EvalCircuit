@@ -178,8 +178,8 @@ func EstimateMaxTrialCost(v Variant, c Case, s Suite) (float64, bool) {
 		for _, m := range c.Messages {
 			inBytes += len(m.Role) + len(m.Content) + 16
 		}
-		for _, ctxPassage := range c.Context {
-			inBytes += len(ctxPassage) + 8
+		if len(c.Context) > 0 {
+			inBytes += len(String(c.Context)) + 64
 		}
 		inTok := inBytes
 		outTok := v.MaxTokens
@@ -202,7 +202,7 @@ func EstimateMaxTrialCost(v Variant, c Case, s Suite) (float64, bool) {
 		if s.Judge == nil || s.Judge.Provider == "http" || s.Judge.InputUSD == nil || s.Judge.OutputUSD == nil || s.Judge.MaxTokens <= 0 {
 			return 0, false
 		}
-		inStr, _ := FormatValue(c.Input)
+		inStr := judgeInput(c)
 		expStr, _ := FormatValue(c.Expected)
 		for _, g := range judgeGraders {
 			rubricBytes := len(g.Rubric) + len(strings.Join(g.Criteria, "\n"))

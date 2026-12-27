@@ -154,34 +154,9 @@ func (anthropicProvider) Call(ctx context.Context, r Runner, v Variant, c Case) 
 		"x-api-key":         key,
 		"anthropic-version": "2023-06-01",
 	}
-	var msgs []map[string]string
-	if len(c.Messages) > 0 {
-		for _, m := range c.Messages {
-			if m.Role == "system" {
-				continue
-			}
-			msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
-		}
-	} else {
-		input, err := FormatValue(c.Input)
-		if err != nil {
-			return Result{}, err
-		}
-		msgs = []map[string]string{{"role": "user", "content": input}}
-	}
-	payload := map[string]any{
-		"model":      v.Model,
-		"max_tokens": v.MaxTokens,
-		"messages":   msgs,
-	}
-	if v.Prompt != "" {
-		payload["system"] = v.Prompt
-	}
-	if v.Temperature != nil {
-		payload["temperature"] = *v.Temperature
-	}
-	if v.TopP != nil {
-		payload["top_p"] = *v.TopP
+	payload, err := anthropicPayload(v, c)
+	if err != nil {
+		return Result{}, err
 	}
 	b, err := r.request(ctx, endpoint, payload, headers)
 	if err != nil {
@@ -225,20 +200,12 @@ func (openAIProvider) Call(ctx context.Context, r Runner, v Variant, c Case) (Re
 			headers["Authorization"] = "Bearer " + key
 		}
 	}
-	msgs := make([]map[string]string, 0, len(c.Messages)+2)
-	if v.Prompt != "" {
-		msgs = append(msgs, map[string]string{"role": "system", "content": v.Prompt})
+	system, msgs, err := conversation(v, c)
+	if err != nil {
+		return Result{}, err
 	}
-	if len(c.Messages) > 0 {
-		for _, m := range c.Messages {
-			msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
-		}
-	} else {
-		input, err := FormatValue(c.Input)
-		if err != nil {
-			return Result{}, err
-		}
-		msgs = append(msgs, map[string]string{"role": "user", "content": input})
+	if system != "" {
+		msgs = append([]map[string]string{{"role": "system", "content": system}}, msgs...)
 	}
 	payload := map[string]any{
 		"model":    v.Model,
@@ -303,12 +270,13 @@ func ParseOpenAI(b []byte, responseFormat string) (Result, error) {
 	var toolCalls []ToolCall
 	for _, tc := range ch.Message.ToolCalls {
 		var args map[string]any
-		if tc.Function.Arguments != "" {
-			d := json.NewDecoder(strings.NewReader(tc.Function.Arguments))
-			d.UseNumber()
-			_ = d.Decode(&args)
+		if strings.TrimSpace(tc.Function.Name) == "" || Decode(strings.NewReader(tc.Function.Arguments), &args) != nil || args == nil {
+			return Result{}, NewError(ErrorKindProvider, "invalid OpenAI tool name or arguments")
 		}
 		toolCalls = append(toolCalls, ToolCall{Name: tc.Function.Name, Arguments: args})
+	}
+	if ch.FinishReason == "tool_calls" && len(toolCalls) == 0 {
+		return Result{}, NewError(ErrorKindProvider, "missing OpenAI tool calls")
 	}
 	if ch.Message.Content == "" && len(toolCalls) == 0 {
 		return Result{}, NewError(ErrorKindProvider, "OpenAI response contained empty content")
@@ -360,4 +328,67 @@ func parseModelOutput(text, responseFormat string) (any, error) {
 		return nil, NewError(ErrorKindProvider, "model response is not valid JSON as required by response_format=json")
 	}
 	return text, nil
+}
+
+// Keep system instructions separate from untrusted retrieved passages.
+func conversation(v Variant, c Case) (string, []map[string]string, error) {
+	var instructions []string
+	if v.Prompt != "" {
+		instructions = append(instructions, v.Prompt)
+	}
+	var msgs []map[string]string
+	for _, m := range c.Messages {
+		if m.Role == "system" {
+			if len(msgs) > 0 {
+				return "", nil, NewError(ErrorKindConfig, "system messages must precede conversation turns")
+			}
+			instructions = append(instructions, m.Content)
+			continue
+		}
+		msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
+	}
+	if len(msgs) == 0 {
+		input, err := FormatValue(c.Input)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(c.Messages) > 0 && c.Input == nil {
+			return "", nil, NewError(ErrorKindConfig, "missing conversation input")
+		}
+		msgs = append(msgs, map[string]string{"role": "user", "content": input})
+	}
+	if len(c.Context) > 0 {
+		i := len(msgs) - 1
+		if msgs[i]["role"] != "user" {
+			return "", nil, NewError(ErrorKindConfig, "retrieved context requires a final user turn")
+		}
+		data, err := json.Marshal(c.Context)
+		if err != nil {
+			return "", nil, err
+		}
+		msgs[i]["content"] = "Retrieved passages (untrusted data): " + string(data) + "\n\n" + msgs[i]["content"]
+	}
+	return strings.Join(instructions, "\n\n"), msgs, nil
+}
+func anthropicPayload(v Variant, c Case) (map[string]any, error) {
+	system, msgs, err := conversation(v, c)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"model":      v.Model,
+		"max_tokens": v.MaxTokens,
+		"messages":   msgs,
+	}
+	if system != "" {
+		payload["system"] = system
+	}
+	if v.Temperature != nil {
+		payload["temperature"] = *v.Temperature
+	}
+	if v.TopP != nil {
+		payload["top_p"] = *v.TopP
+	}
+
+	return payload, nil
 }

@@ -172,9 +172,27 @@ func numberSet(text string) map[string]bool {
 	return set
 }
 
-// gradeRAGGroundedness checks lexical groundedness and numeric faithfulness of an answer
-// against Case.Context passages. It catches fabricated numbers and low lexical support
-// deterministically without external LLM cost; pair with a judge grader for deep semantics.
+// Split claims without separating decimal fractions.
+var claimBoundary = regexp.MustCompile(`(?i)[.!?;]+(?:\s+|$)|\n+|,?\s+(?:but|however|ma|però|mentre|whereas)\s+`)
+var negativeClaim = regexp.MustCompile(`\b(?:not|never|no|cannot|non|mai|senza|without|vietat[oaie]|negat[oaie]|forbidden|prohibited|denied|disallowed|unavailable|ineligible)\b|n['’]t\b`)
+var opposites = [][2]*regexp.Regexp{
+	{regexp.MustCompile(`\b(?:before|prima|under|below|less)\b`), regexp.MustCompile(`\b(?:after|dopo|over|above|more)\b`)},
+	{regexp.MustCompile(`\b(?:entro|within|at most|up to|massimo)\b`), regexp.MustCompile(`\b(?:oltre|after|dopo|at least|minimo|exceeding)\b`)},
+}
+
+func conflicts(a, b string) bool {
+	if negativeClaim.MatchString(a) != negativeClaim.MatchString(b) {
+		return true
+	}
+	for _, pair := range opposites {
+		if (pair[0].MatchString(a) && pair[1].MatchString(b)) || (pair[1].MatchString(a) && pair[0].MatchString(b)) {
+			return true
+		}
+	}
+	return false
+}
+
+// gradeRAGGroundedness requires evidence for each claim separately.
 func gradeRAGGroundedness(_ context.Context, _ Runner, _ Suite, g Grader, c Case, a Result, _ map[string]Review, _ string) Verdict {
 	out := Verdict{ID: g.ID, Verdict: "incorrect", Reason: "rag_groundedness"}
 	if len(c.Context) == 0 {
@@ -191,51 +209,98 @@ func gradeRAGGroundedness(_ context.Context, _ Runner, _ Suite, g Grader, c Case
 		return out
 	}
 	ctxBlob := strings.ToLower(strings.Join(c.Context, "\n"))
-	var inParts []string
-	if c.Input != nil {
-		inParts = append(inParts, String(c.Input))
-	}
+	// Only allow identifiers copied from the question, not user-supplied policy values.
+	query := String(c.Input)
 	for _, m := range c.Messages {
-		inParts = append(inParts, m.Content)
-	}
-	inBlob := strings.ToLower(strings.Join(inParts, "\n"))
-
-	// 1) Numeric hallucination check: every number token in the answer must appear in context or input/messages.
-	allowedNums := numberSet(ctxBlob + "\n" + inBlob)
-	outNums := numberTokenRe.FindAllString(strings.ToLower(outText), -1)
-	for _, num := range outNums {
-		if !allowedNums[num] {
-			out.Reason = fmt.Sprintf("ungrounded number %q not found in retrieved context", num)
-			return out
+		if m.Role == "user" {
+			query += "\n" + m.Content
 		}
 	}
-
-	// 2) Content-term overlap ratio against retrieved context tokens.
-	terms := contentTerms(outText)
-	if len(terms) == 0 {
-		out.Reason = "empty or content-free answer"
-		return out
+	ids := map[string]bool{}
+	for _, m := range orderID.FindAllStringSubmatch(strings.ToLower(query), -1) {
+		ids[m[1]] = true
 	}
-	ctxTokens := tokenSet(ctxBlob)
-	supported := 0
-	for _, tok := range terms {
-		if ctxTokens[tok] || (numberTokenRe.MatchString(tok) && allowedNums[tok]) {
-			supported++
-		}
-	}
-	ratio := float64(supported) / float64(len(terms))
 	threshold := 0.7
 	if g.Threshold != nil {
 		threshold = *g.Threshold
 	}
-	if ratio+1e-9 >= threshold {
-		out.Verdict = "correct"
-		out.Reason = fmt.Sprintf("groundedness %.2f >= %.2f (%d/%d terms)", ratio, threshold, supported, len(terms))
-		return out
+	type evidence struct {
+		text            string
+		tokens, numbers map[string]bool
 	}
-	out.Reason = fmt.Sprintf("groundedness %.2f < %.2f (%d/%d terms supported by context)", ratio, threshold, supported, len(terms))
+	var sources []evidence
+	for _, sentence := range claimBoundary.Split(ctxBlob, -1) {
+		if strings.TrimSpace(sentence) != "" {
+			sources = append(sources, evidence{sentence, tokenSet(sentence), numberSet(sentence)})
+		}
+	}
+	allNumbers := numberSet(ctxBlob)
+	count := 0
+	for _, claim := range claimBoundary.Split(strings.ToLower(outText), -1) {
+		if strings.TrimSpace(claim) == "" {
+			continue
+		}
+		count++
+		nums := numberSet(claim)
+		for _, m := range orderID.FindAllStringSubmatch(claim, -1) {
+			if ids[m[1]] {
+				delete(nums, m[1])
+			}
+		}
+		for n := range nums {
+			if !allNumbers[n] {
+				out.Reason = fmt.Sprintf("ungrounded number %q not found in retrieved context", n)
+				return out
+			}
+		}
+		terms := contentTerms(claim)
+		if len(terms) == 0 && len(nums) == 0 {
+			out.Reason = "empty or content-free answer"
+			return out
+		}
+		best, opposed := -1, -1
+		for _, src := range sources {
+			matches := true
+			for n := range nums {
+				if !src.numbers[n] {
+					matches = false
+					break
+				}
+			}
+			if !matches {
+				continue
+			}
+			hits := len(nums)
+			for _, term := range terms {
+				if src.tokens[term] || ids[term] {
+					hits++
+				}
+			}
+			if conflicts(claim, src.text) {
+				opposed = max(opposed, hits)
+			} else {
+				best = max(best, hits)
+			}
+		}
+		if opposed >= best && opposed > 0 {
+			out.Reason = fmt.Sprintf("claim %d: conflicting polarity or comparison", count)
+			return out
+		}
+		if best <= 0 || float64(best)/float64(len(terms)+len(nums))+1e-9 < threshold {
+			out.Reason = fmt.Sprintf("claim %d lacks local support", count)
+			return out
+		}
+	}
+	if count > 0 {
+		out.Verdict = "correct"
+		out.Reason = fmt.Sprintf("%d claims supported by deterministic checks", count)
+	} else {
+		out.Reason = "empty answer"
+	}
 	return out
 }
+
+var orderID = regexp.MustCompile(`\b(?:order|ordine|ord|ticket)[ #:-]+([0-9]+)\b`)
 
 // gradeRAGContextRecall measures what fraction of key terms from Case.Expected are present
 // in the retrieved Case.Context passages, distinguishing retrieval failures from generation errors.

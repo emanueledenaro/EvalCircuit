@@ -38,7 +38,7 @@ func BatchPayload(s Suite, split, variant string) (map[string]any, error) {
 			if c.Split != split && !(split == "all" && c.Split != "live") {
 				continue
 			}
-			input, err := FormatValue(c.Input)
+			p, err := anthropicPayload(v, c)
 			if err != nil {
 				return nil, WrapError(ErrorKindExecution, fmt.Sprintf("marshal batch input for case %s: %v", c.ID, err), err)
 			}
@@ -48,14 +48,6 @@ func BatchPayload(s Suite, split, variant string) (map[string]any, error) {
 					return nil, NewErrorf(ErrorKindIntegrity, "duplicate batch custom_id collision: %s", id)
 				}
 				seen[id] = true
-				p := map[string]any{
-					"model":      v.Model,
-					"max_tokens": v.MaxTokens,
-					"messages":   []map[string]string{{"role": "user", "content": input}},
-				}
-				if v.Prompt != "" {
-					p["system"] = v.Prompt
-				}
 				requests = append(requests, map[string]any{
 					"custom_id": id,
 					"params":    p,

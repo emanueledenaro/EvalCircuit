@@ -432,8 +432,14 @@ func parseAnthropicWithFormat(b []byte, responseFormat string) (Result, error) {
 		case "text":
 			text.WriteString(p.Text)
 		case "tool_use":
+			if strings.TrimSpace(p.Name) == "" || p.Input == nil {
+				return Result{}, NewError(ErrorKindProvider, "invalid Anthropic tool name or input")
+			}
 			toolCalls = append(toolCalls, ToolCall{Name: p.Name, Arguments: p.Input})
 		}
+	}
+	if a.Stop == "tool_use" && len(toolCalls) == 0 {
+		return Result{}, NewError(ErrorKindProvider, "missing Anthropic tool calls")
 	}
 	if text.Len() == 0 && len(toolCalls) == 0 {
 		return Result{}, NewError(ErrorKindProvider, "Anthropic response contained no text or tool_use output")

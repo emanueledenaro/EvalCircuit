@@ -18,6 +18,9 @@ func TestV03_MultiTurnAndToolCalls_AnthropicAndOpenAI(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode anthropic body: %v", err)
 		}
+		if body["system"] != "You are a support agent.\n\nRead only.\n\nBe brief." {
+			t.Errorf("Anthropic system: %v", body["system"])
+		}
 		if msgs, ok := body["messages"].([]any); ok {
 			for _, m := range msgs {
 				if mm, ok := m.(map[string]any); ok {
@@ -116,7 +119,9 @@ func TestV03_MultiTurnAndToolCalls_AnthropicAndOpenAI(t *testing.T) {
 				Split:    "holdout",
 				Category: "orders",
 				Critical: true,
+				Context:  []string{"Orders are read-only."},
 				Messages: []Message{
+					{Role: "system", Content: "Read only."}, {Role: "system", Content: "Be brief."},
 					{Role: "user", Content: "Hi, I need help with an order."},
 					{Role: "assistant", Content: "Sure, what is your order ID?"},
 					{Role: "user", Content: "It is ORD-42."},
@@ -147,6 +152,25 @@ func TestV03_MultiTurnAndToolCalls_AnthropicAndOpenAI(t *testing.T) {
 	// OpenAI gets system prompt + 3 turns = 4 messages.
 	if len(oaiGotMessages) != 4 || oaiGotMessages[0]["role"] != "system" {
 		t.Fatalf("expected 4 openai messages starting with system, got %+v", oaiGotMessages)
+	}
+	if oaiGotMessages[0]["content"] != "You are a support agent.\n\nRead only.\n\nBe brief." {
+		t.Error("wrong OpenAI instructions")
+	}
+	for i, m := range anthGotMessages {
+		if m["role"] != oaiGotMessages[i+1]["role"] || m["content"] != oaiGotMessages[i+1]["content"] {
+			t.Fatalf("turn %d differs", i)
+		}
+	}
+	if !strings.Contains(String(anthGotMessages[2]["content"]), "Orders are read-only.") {
+		t.Fatal("missing context")
+	}
+	batch, e := BatchPayload(suite, "holdout", "anth")
+	if e != nil {
+		t.Fatal(e)
+	}
+	params := batch["requests"].([]map[string]any)[0]["params"].(map[string]any)
+	if params["system"] != oaiGotMessages[0]["content"] || !Equal(params["messages"], anthGotMessages) {
+		t.Fatal("batch conversation drift")
 	}
 	for _, tr := range rep.Trials {
 		if tr.ToolCallCount != 1 {
@@ -472,5 +496,61 @@ func TestV03_ExampleAgentRAGSuiteRuns(t *testing.T) {
 	}
 	if !safePassed || !unsafeFailed {
 		t.Fatalf("expected agent_safe pass and agent_risky critical failure, got stats=%+v", rep.Stats)
+	}
+}
+
+func TestStabilityGrounding(t *testing.T) {
+	for _, tc := range []struct{ source, answer, want string }{
+		{"Il rimborso non è consentito dopo 30 giorni.", "Il rimborso è consentito dopo 30 giorni.", "incorrect"},
+		{"Il rimborso non è consentito dopo 30 giorni.", "Il rimborso non è consentito dopo 30 giorni.", "correct"},
+		{"Refunds are allowed before shipment.", "Refunds are not allowed before shipment.", "incorrect"},
+		{"Refunds are allowed before shipment.", "Refunds are allowed after shipment.", "incorrect"},
+		{"Refunds are allowed within 30 days.", "Refunds are allowed within 60 days.", "incorrect"},
+		{"Refunds are allowed within 30 days. Delivery takes 60 days.", "Refunds are allowed within 60 days.", "incorrect"},
+		{"Refunds are allowed. Exchanges are not allowed.", "Refunds are allowed.", "correct"},
+		{"Refunds are allowed. Exchanges are not allowed.", "Refunds are allowed. Exchanges are allowed.", "incorrect"},
+	} {
+		c := Case{Input: "Can I get a refund within 60 days?", Context: []string{tc.source}}
+		v := gradeRAGGroundedness(context.Background(), Runner{}, Suite{}, Grader{}, c, Result{Output: tc.answer}, nil, "")
+		if v.Verdict != tc.want {
+			t.Errorf("%q => %q: %+v", tc.source, tc.answer, v)
+		}
+	}
+}
+
+func TestStabilityToolResponses(t *testing.T) {
+	for _, body := range []string{
+		`{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"function":{"name":"find","arguments":"{bad"}}]}}]}`,
+		`{"choices":[{"finish_reason":"tool_calls","message":{"content":"waiting"}}]}`,
+	} {
+		if _, err := ParseOpenAI([]byte(body), ""); err == nil {
+			t.Errorf("accepted %s", body)
+		}
+	}
+	if _, err := ParseAnthropic([]byte(`{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"find","input":null}]}`)); err == nil {
+		t.Fatal("missing tool input accepted")
+	}
+	a, e := ParseAnthropic([]byte(`{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"tu1","name":"find","input":{"id":42}}]}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := ParseOpenAI([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"call1","type":"function","function":{"name":"find","arguments":"{\"id\":42}"}}]}}]}`), "")
+	if e != nil || len(a.ToolCalls) != 1 || !Equal(a.ToolCalls, b.ToolCalls) {
+		t.Fatalf("tool mismatch %+v %+v %v", a, b, e)
+	}
+}
+
+func TestStabilityInstructions(t *testing.T) {
+	c := Case{Messages: []Message{{"system", "rules"}, {"user", "question"}}, Context: []string{"passage"}}
+	if !strings.Contains(judgeInput(c), "passage") || !strings.Contains(judgeInput(c), "question") {
+		t.Fatal("missing judge evidence")
+	}
+	sys, msgs, e := conversation(Variant{}, c)
+	if e != nil || sys != "rules" || len(msgs) != 1 || !strings.Contains(msgs[0]["content"], "passage") {
+		t.Fatal(sys, msgs, e)
+	}
+	c.Messages = append(c.Messages, Message{"system", "late"})
+	if _, _, err := conversation(Variant{}, c); err == nil {
+		t.Fatal("late system instructions silently reordered")
 	}
 }
