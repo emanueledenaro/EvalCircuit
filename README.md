@@ -1,9 +1,12 @@
+<br/>
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="ui/public/evalcircuit.png">
     <img src="ui/public/evalcircuit-light.png" width="440" alt="EvalCircuit">
   </picture>
 </p>
+<hr/>
+<br/>
 
 **EvalCircuit** is a Go program for testing changes to applications that
 use language models. Give it a set of inputs, two versions of an application
