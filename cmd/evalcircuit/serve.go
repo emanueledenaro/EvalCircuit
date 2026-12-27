@@ -1,8 +1,8 @@
 package main
 
 import (
-	"crypto/subtle"
 	"encoding/json"
+	"evalcircuit/internal/audit"
 	"evalcircuit/internal/eval"
 	"fmt"
 	"io/fs"
@@ -13,10 +13,23 @@ import (
 	"strings"
 )
 
+type serveOptions struct {
+	Listen         string
+	UIDir          string
+	AuthTokenEnv   string
+	RBACConfigPath string
+	AuditLogPath   string
+	AllowUnauth    bool
+	AllowedHosts   []string
+	AllowedOrigins []string
+}
+
 type serveConfig struct {
 	Listen         string
 	UIDir          string
 	AuthToken      string
+	Authorizer     *Authorizer
+	AuditLogger    *audit.Logger
 	AllowedHosts   map[string]bool
 	AllowedOrigins map[string]bool
 }
@@ -30,27 +43,57 @@ func isLoopbackHost(host string) bool {
 }
 
 func buildServeConfig(listen, uiDir, authTokenEnv string, allowUnauth bool, allowedHosts, allowedOrigins []string) (serveConfig, error) {
-	host, port, err := net.SplitHostPort(listen)
+	return buildServeConfigWithOptions(serveOptions{
+		Listen:         listen,
+		UIDir:          uiDir,
+		AuthTokenEnv:   authTokenEnv,
+		AllowUnauth:    allowUnauth,
+		AllowedHosts:   allowedHosts,
+		AllowedOrigins: allowedOrigins,
+	})
+}
+
+func buildServeConfigWithOptions(opt serveOptions) (serveConfig, error) {
+	host, port, err := net.SplitHostPort(opt.Listen)
 	if err != nil || port == "" {
-		return serveConfig{}, fmt.Errorf("invalid --listen address %q: expected host:port", listen)
+		return serveConfig{}, fmt.Errorf("invalid --listen address %q: expected host:port", opt.Listen)
+	}
+
+	if opt.AuthTokenEnv != "" && opt.RBACConfigPath != "" {
+		return serveConfig{}, fmt.Errorf("specify either --auth-token-env or --rbac-config, not both")
 	}
 
 	var token string
-	if authTokenEnv != "" {
-		token = os.Getenv(authTokenEnv)
-		if token == "" {
-			return serveConfig{}, fmt.Errorf("auth token env var %s is empty or unset", authTokenEnv)
+	var authz *Authorizer
+	if opt.RBACConfigPath != "" {
+		authz, err = LoadRBACConfig(opt.RBACConfigPath, os.Getenv)
+		if err != nil {
+			return serveConfig{}, err
 		}
+	} else if opt.AuthTokenEnv != "" {
+		token = os.Getenv(opt.AuthTokenEnv)
+		if token == "" {
+			return serveConfig{}, fmt.Errorf("auth token env var %s is empty or unset", opt.AuthTokenEnv)
+		}
+		authz = NewSingleTokenAuthorizer(token)
 	}
 
-	if !isLoopbackHost(host) && token == "" && !allowUnauth {
-		return serveConfig{}, fmt.Errorf("refusing to bind non-loopback address %q without --auth-token-env (or explicit --allow-unauthenticated-bind)", listen)
+	if !isLoopbackHost(host) && !authz.Enabled() && !opt.AllowUnauth {
+		return serveConfig{}, fmt.Errorf("refusing to bind non-loopback address %q without --auth-token-env or --rbac-config (or explicit --allow-unauthenticated-bind)", opt.Listen)
+	}
+
+	var auditLogger *audit.Logger
+	if opt.AuditLogPath != "" {
+		auditLogger, err = audit.Open(opt.AuditLogPath)
+		if err != nil {
+			return serveConfig{}, err
+		}
 	}
 
 	hosts := map[string]bool{}
 	origins := map[string]bool{}
-	if len(allowedHosts) > 0 {
-		for _, h := range allowedHosts {
+	if len(opt.AllowedHosts) > 0 {
+		for _, h := range opt.AllowedHosts {
 			hosts[strings.ToLower(h)] = true
 		}
 	} else if isLoopbackHost(host) {
@@ -58,11 +101,11 @@ func buildServeConfig(listen, uiDir, authTokenEnv string, allowUnauth bool, allo
 		hosts["localhost:"+port] = true
 		hosts["[::1]:"+port] = true
 	} else {
-		hosts[strings.ToLower(listen)] = true
+		hosts[strings.ToLower(opt.Listen)] = true
 	}
 
-	if len(allowedOrigins) > 0 {
-		for _, o := range allowedOrigins {
+	if len(opt.AllowedOrigins) > 0 {
+		for _, o := range opt.AllowedOrigins {
 			origins[strings.TrimRight(strings.ToLower(o), "/")] = true
 		}
 	} else {
@@ -72,9 +115,11 @@ func buildServeConfig(listen, uiDir, authTokenEnv string, allowUnauth bool, allo
 	}
 
 	return serveConfig{
-		Listen:         listen,
-		UIDir:          uiDir,
+		Listen:         opt.Listen,
+		UIDir:          opt.UIDir,
 		AuthToken:      token,
+		Authorizer:     authz,
+		AuditLogger:    auditLogger,
 		AllowedHosts:   hosts,
 		AllowedOrigins: origins,
 	}, nil
@@ -107,7 +152,21 @@ func (n noDirListingFS) Open(name string) (http.File, error) {
 	return f, nil
 }
 
+func recordAuditBestEffort(l *audit.Logger, ev audit.Event) {
+	if l == nil {
+		return
+	}
+	if _, err := l.Append(ev); err != nil {
+		fmt.Fprintf(os.Stderr, "audit log append error: %v\n", err)
+	}
+}
+
 func newDashboardHandler(cfg serveConfig) http.Handler {
+	authz := cfg.Authorizer
+	if authz == nil && cfg.AuthToken != "" {
+		authz = NewSingleTokenAuthorizer(cfg.AuthToken)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -118,6 +177,48 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	mux.Handle("/", http.FileServer(noDirListingFS{root: http.Dir(cfg.UIDir)}))
+
+	mux.HandleFunc("/api/audit/verify", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		principal, ok := authz.Authenticate(r.Header.Get("Authorization"))
+		if !ok {
+			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
+				Actor:   "anonymous",
+				Action:  "api.audit_verify",
+				Outcome: "deny",
+				Details: map[string]any{"reason": "unauthorized"},
+			})
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !principal.Role.CanVerifyAudit() {
+			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
+				Actor:   principal.ID,
+				Role:    string(principal.Role),
+				Action:  "api.audit_verify",
+				Outcome: "deny",
+				Details: map[string]any{"reason": "insufficient_role"},
+			})
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if cfg.AuditLogger == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"audit log not configured"}`))
+			return
+		}
+		res, err := audit.VerifyFile(cfg.AuditLogger.Path())
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil || !res.Valid {
+			w.WriteHeader(http.StatusConflict)
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	})
+
 	mux.HandleFunc("/api/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -125,15 +226,36 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		}
 		origin := strings.TrimRight(strings.ToLower(r.Header.Get("Origin")), "/")
 		if origin == "" || !cfg.AllowedOrigins[origin] {
+			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
+				Actor:   "anonymous",
+				Action:  "api.run",
+				Outcome: "deny",
+				Details: map[string]any{"reason": "origin_not_allowed"},
+			})
 			http.Error(w, "allowed origin required", http.StatusForbidden)
 			return
 		}
-		if cfg.AuthToken != "" {
-			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(cfg.AuthToken)) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
+		principal, ok := authz.Authenticate(r.Header.Get("Authorization"))
+		if !ok {
+			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
+				Actor:   "anonymous",
+				Action:  "api.run",
+				Outcome: "deny",
+				Details: map[string]any{"reason": "unauthorized"},
+			})
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !principal.Role.CanRun() {
+			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
+				Actor:   principal.ID,
+				Role:    string(principal.Role),
+				Action:  "api.run",
+				Outcome: "deny",
+				Details: map[string]any{"reason": "insufficient_role"},
+			})
+			http.Error(w, fmt.Sprintf("forbidden: role %s cannot execute evaluations", principal.Role), http.StatusForbidden)
+			return
 		}
 		ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
 		if ct != "application/json" {
@@ -169,8 +291,39 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 			Baseline: arg.Baseline,
 		})
 		if err != nil {
+			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
+				Actor:    principal.ID,
+				Role:     string(principal.Role),
+				Action:   "api.run",
+				Resource: arg.Suite.Name,
+				Outcome:  "error",
+				Details:  map[string]any{"split": arg.Split, "error_kind": string(eval.ErrorKindOf(err))},
+			})
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if cfg.AuditLogger != nil {
+			outcome := "pass"
+			if !report.GatePassed {
+				outcome = "blocked"
+			}
+			if _, aerr := cfg.AuditLogger.Append(audit.Event{
+				Actor:    principal.ID,
+				Role:     string(principal.Role),
+				Action:   "api.run",
+				Resource: report.Suite,
+				Outcome:  outcome,
+				Details: map[string]any{
+					"split":        report.Split,
+					"gate_passed":  report.GatePassed,
+					"failure_kind": string(report.FailureKind),
+					"dataset_hash": report.DatasetHash,
+					"policy_hash":  report.PolicyHash,
+				},
+			}); aerr != nil {
+				http.Error(w, "audit logging failed", http.StatusInternalServerError)
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(report)
