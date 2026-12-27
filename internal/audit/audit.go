@@ -117,6 +117,7 @@ func (l *Logger) Append(ev Event) (Event, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	ev = bounded(ev)
 	ev.Seq = l.lastSeq + 1
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -159,6 +160,39 @@ func (l *Logger) Append(ev Event) (Event, error) {
 	return ev, nil
 }
 
+const (
+	maxFieldBytes = 256
+	// Longer lines than the logger writes, so a log damaged by the versions
+	// before 0.4.0, which did not bound its fields, can still be read.
+	maxLineBytes = 64 * 1024 * 1024
+)
+
+// bounded shortens the texts that come from outside. One very long entry must
+// not make the log unreadable, because the server does not start without it.
+func bounded(ev Event) Event {
+	ev.Actor, ev.Role = shorten(ev.Actor), shorten(ev.Role)
+	ev.Action, ev.Resource, ev.Outcome = shorten(ev.Action), shorten(ev.Resource), shorten(ev.Outcome)
+	if ev.Details != nil {
+		details := make(map[string]any, len(ev.Details))
+		for key, value := range ev.Details {
+			if text, ok := value.(string); ok {
+				value = shorten(text)
+			}
+			details[key] = value
+		}
+		ev.Details = details
+	}
+	return ev
+}
+
+func shorten(s string) string {
+	if len(s) > maxFieldBytes {
+		s = s[:maxFieldBytes] + "…"
+	}
+	// Invalid bytes would be written in one way and read back in another, breaking the hash.
+	return strings.ToValidUTF8(s, "")
+}
+
 // VerifyFile verifies the complete SHA-256 hash chain of an audit JSONL file.
 func VerifyFile(path string) (VerifyResult, error) {
 	f, err := os.Open(path)
@@ -168,7 +202,7 @@ func VerifyFile(path string) (VerifyResult, error) {
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 
 	expectedSeq := int64(1)
 	expectedPrev := GenesisHash

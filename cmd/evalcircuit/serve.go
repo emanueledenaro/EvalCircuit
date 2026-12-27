@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"evalcircuit/internal/audit"
 	"evalcircuit/internal/eval"
@@ -11,6 +12,15 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	maxParallelRuns      = 4
+	maxRunTime           = 50 * time.Second // Less than the write timeout, so the caller gets an answer.
+	anonymousLogsPerMin  = 60
+	minBearerTokenLength = 16
 )
 
 type serveOptions struct {
@@ -74,6 +84,9 @@ func buildServeConfigWithOptions(opt serveOptions) (serveConfig, error) {
 		token = os.Getenv(opt.AuthTokenEnv)
 		if token == "" {
 			return serveConfig{}, fmt.Errorf("auth token env var %s is empty or unset", opt.AuthTokenEnv)
+		}
+		if err := checkTokenLength(opt.AuthTokenEnv, token); err != nil {
+			return serveConfig{}, err
 		}
 		authz = NewSingleTokenAuthorizer(token)
 	}
@@ -152,6 +165,39 @@ func (n noDirListingFS) Open(name string) (http.File, error) {
 	return f, nil
 }
 
+// anonymousAudit records refused callers without letting them fill the disk:
+// past the limit they are counted, and the count goes in the next entry.
+type anonymousAudit struct {
+	log     *audit.Logger
+	now     func() time.Time
+	mu      sync.Mutex
+	start   time.Time
+	written int
+	skipped int
+}
+
+func (a *anonymousAudit) deny(action, reason string) {
+	if a.log == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if now := a.now(); now.Sub(a.start) >= time.Minute {
+		a.start, a.written = now, 0
+	}
+	if a.written >= anonymousLogsPerMin {
+		a.skipped++
+		return
+	}
+	a.written++
+	details := map[string]any{"reason": reason}
+	if a.skipped > 0 {
+		details["not_recorded_before"] = a.skipped
+		a.skipped = 0
+	}
+	recordAuditBestEffort(a.log, audit.Event{Actor: "anonymous", Action: action, Outcome: "deny", Details: details})
+}
+
 func recordAuditBestEffort(l *audit.Logger, ev audit.Event) {
 	if l == nil {
 		return
@@ -166,6 +212,9 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 	if authz == nil && cfg.AuthToken != "" {
 		authz = NewSingleTokenAuthorizer(cfg.AuthToken)
 	}
+
+	anonymous := &anonymousAudit{log: cfg.AuditLogger, now: time.Now}
+	running := make(chan struct{}, maxParallelRuns)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -185,12 +234,7 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		}
 		principal, ok := authz.Authenticate(r.Header.Get("Authorization"))
 		if !ok {
-			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
-				Actor:   "anonymous",
-				Action:  "api.audit_verify",
-				Outcome: "deny",
-				Details: map[string]any{"reason": "unauthorized"},
-			})
+			anonymous.deny("api.audit_verify", "unauthorized")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -226,23 +270,13 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 		}
 		origin := strings.TrimRight(strings.ToLower(r.Header.Get("Origin")), "/")
 		if origin == "" || !cfg.AllowedOrigins[origin] {
-			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
-				Actor:   "anonymous",
-				Action:  "api.run",
-				Outcome: "deny",
-				Details: map[string]any{"reason": "origin_not_allowed"},
-			})
+			anonymous.deny("api.run", "origin_not_allowed")
 			http.Error(w, "allowed origin required", http.StatusForbidden)
 			return
 		}
 		principal, ok := authz.Authenticate(r.Header.Get("Authorization"))
 		if !ok {
-			recordAuditBestEffort(cfg.AuditLogger, audit.Event{
-				Actor:   "anonymous",
-				Action:  "api.run",
-				Outcome: "deny",
-				Details: map[string]any{"reason": "unauthorized"},
-			})
+			anonymous.deny("api.run", "unauthorized")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -286,7 +320,17 @@ func newDashboardHandler(cfg serveConfig) http.Handler {
 			http.Error(w, "max 5000 trials in dashboard", http.StatusBadRequest)
 			return
 		}
-		report, err := eval.Run(r.Context(), arg.Suite, eval.Options{
+		select {
+		case running <- struct{}{}:
+			defer func() { <-running }()
+		default:
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "too many tests running, try again in a few seconds", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), maxRunTime)
+		defer cancel()
+		report, err := eval.Run(ctx, arg.Suite, eval.Options{
 			Split:    arg.Split,
 			Baseline: arg.Baseline,
 		})

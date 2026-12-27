@@ -257,6 +257,21 @@ function extractHost(endpoint?: string): string | null {
   }
 }
 
+/**
+ * The first value of the suite that is not safe to paste in a terminal, or null.
+ * A suite can come from someone else, and a name such as "KEY;command" would run.
+ */
+export function unsafeInTerminal(suite: Suite): string | null {
+  const plain = /^[\w.-]*$/;
+  const plainHost = /^[\w.:[\]-]*$/;
+  for (const v of [...suite.variants, ...(suite.judge ? [suite.judge] : [])]) {
+    if (!/^[\w.:-]*$/.test(String(v.id ?? ''))) return String(v.id);
+    if (!plain.test(String(v.key_env ?? ''))) return String(v.key_env);
+    if (!plainHost.test(extractHost(v.endpoint) || '')) return String(v.endpoint);
+  }
+  return null;
+}
+
 /** Flags the CLI needs to reach the models used by these variants and by the judge. */
 function networkFlags(suite: Suite, variants: Variant[]): string[] {
   const hosts = new Set<string>();

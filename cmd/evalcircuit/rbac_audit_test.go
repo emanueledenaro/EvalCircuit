@@ -49,8 +49,8 @@ func TestRBAC_LoadAndValidateFailClosed(t *testing.T) {
 	// 5. Specifying both --auth-token-env and --rbac-config fails closed.
 	validCfg := filepath.Join(dir, "rbac.json")
 	_ = os.WriteFile(validCfg, []byte(`{"principals":[{"id":"alice","role":"viewer","token_env":"EC_RBAC_V1"}]}`), 0600)
-	t.Setenv("EC_RBAC_V1", "viewer-secret-1")
-	t.Setenv("EC_LEGACY_TOK", "legacy-secret-1")
+	t.Setenv("EC_RBAC_V1", "viewer-secret-1-long")
+	t.Setenv("EC_LEGACY_TOK", "legacy-secret-1-long")
 	if _, err := buildServeConfigWithOptions(serveOptions{
 		Listen:         "127.0.0.1:8080",
 		UIDir:          dir,
@@ -84,9 +84,9 @@ func TestServe_RBACAndAuditVerifyEndToEnd(t *testing.T) {
 			{"id": "sec-admin", "role": "admin", "token_env": "EC_TEST_ADMIN"}
 		]
 	}`), 0600)
-	t.Setenv("EC_TEST_VIEWER", "tok-viewer-123")
-	t.Setenv("EC_TEST_RUNNER", "tok-runner-456")
-	t.Setenv("EC_TEST_ADMIN", "tok-admin-789")
+	t.Setenv("EC_TEST_VIEWER", "tok-viewer-123-long")
+	t.Setenv("EC_TEST_RUNNER", "tok-runner-456-long")
+	t.Setenv("EC_TEST_ADMIN", "tok-admin-789-long")
 
 	auditPath := filepath.Join(dir, "audit.jsonl")
 	cfg, err := buildServeConfigWithOptions(serveOptions{
@@ -143,12 +143,12 @@ func TestServe_RBACAndAuditVerifyEndToEnd(t *testing.T) {
 	}
 
 	// 2. Viewer /api/run -> 403
-	if rr := makeRunReq("Bearer tok-viewer-123"); rr.Code != http.StatusForbidden {
+	if rr := makeRunReq("Bearer tok-viewer-123-long"); rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for viewer on /api/run, got %d (%s)", rr.Code, rr.Body.String())
 	}
 
 	// 3. Runner /api/run -> 200
-	if rr := makeRunReq("Bearer tok-runner-456"); rr.Code != http.StatusOK {
+	if rr := makeRunReq("Bearer tok-runner-456-long"); rr.Code != http.StatusOK {
 		t.Fatalf("expected 200 for runner on /api/run, got %d (%s)", rr.Code, rr.Body.String())
 	}
 
@@ -164,7 +164,7 @@ func TestServe_RBACAndAuditVerifyEndToEnd(t *testing.T) {
 	// 5. Viewer /api/audit/verify -> 200 with valid=true and 4 recorded events
 	reqVerify := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8088/api/audit/verify", nil)
 	reqVerify.Host = "127.0.0.1:8088"
-	reqVerify.Header.Set("Authorization", "Bearer tok-viewer-123")
+	reqVerify.Header.Set("Authorization", "Bearer tok-viewer-123-long")
 	rrVerify := httptest.NewRecorder()
 	h.ServeHTTP(rrVerify, reqVerify)
 	if rrVerify.Code != http.StatusOK {

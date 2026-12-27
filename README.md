@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="ui/public/evalcircuit.png" width="460" alt="EvalCircuit">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="ui/public/evalcircuit.png">
+    <img src="ui/public/evalcircuit-light.png" width="440" alt="EvalCircuit">
+  </picture>
 </p>
 
 **EvalCircuit** is a Go program for testing changes to applications that

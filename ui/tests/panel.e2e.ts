@@ -150,6 +150,15 @@ test('live answers show the command instead of a button that would fail', async 
   await expect(page.getByLabel('Comando da terminale').first()).toContainText('--split all');
 });
 
+test('a file from someone else cannot put a command in the terminal', async ({ page }) => {
+  await start(page);
+  const suite = JSON.parse(await (await page.request.get('/example.json')).text());
+  suite.variants[1] = { ...suite.variants[1], provider: 'openai', model: 'm', key_env: 'K;touch pwned;echo ' };
+  await page.locator('aside input[type=file]').setInputFiles(json('evil.json', suite));
+  await expect(page.getByRole('heading', { name: 'Comando non mostrato' })).toBeVisible();
+  await expect(page.getByText('--bind-key')).toHaveCount(0);
+});
+
 test('a removed case can be restored', async ({ page }) => {
   await start(page);
   await go(page, 'Casi di test');

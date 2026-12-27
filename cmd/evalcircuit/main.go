@@ -194,6 +194,12 @@ func cmdMCP(ctx context.Context, args []string) int {
 		if err != nil {
 			return failCLI(err)
 		}
+		// The assistant writes the suite, so it chooses the address. A key has to name the only one it can reach.
+		for _, binding := range network.bindKeys {
+			if ref, _, _ := strings.Cut(binding, "="); !strings.Contains(ref, "@") {
+				return failCLI(fmt.Errorf("--bind-key %q needs the address it is for: <name>@<host>=<ENV_VAR>", binding))
+			}
+		}
 		policy, credentials, err := network.build()
 		if err != nil {
 			return failCLI(err)

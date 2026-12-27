@@ -75,7 +75,7 @@ func TestServeConfigAndHardenedDashboard(t *testing.T) {
 	if _, err := buildServeConfig("0.0.0.0:8080", "ui/dist", "", true, nil, nil); err != nil {
 		t.Fatalf("expected explicit unauthenticated bind opt-in to succeed: %v", err)
 	}
-	t.Setenv("EC_DASH_TOKEN", "tok-123")
+	t.Setenv("EC_DASH_TOKEN", "tok-123-long-enough")
 	cfg, err := buildServeConfig("127.0.0.1:8080", t.TempDir(), "EC_DASH_TOKEN", false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -120,11 +120,11 @@ func TestServeConfigAndHardenedDashboard(t *testing.T) {
 		ct     string
 		want   int
 	}{
-		{"evil origin", "http://evil.example.com", "Bearer tok-123", "application/json", http.StatusForbidden},
+		{"evil origin", "http://evil.example.com", "Bearer tok-123-long-enough", "application/json", http.StatusForbidden},
 		{"missing auth", "http://127.0.0.1:8080", "", "application/json", http.StatusUnauthorized},
-		{"raw token without Bearer prefix", "http://127.0.0.1:8080", "tok-123", "application/json", http.StatusUnauthorized},
-		{"text/plain", "http://127.0.0.1:8080", "Bearer tok-123", "text/plain", http.StatusUnsupportedMediaType},
-		{"valid request", "http://127.0.0.1:8080", "Bearer tok-123", "application/json", http.StatusOK},
+		{"raw token without Bearer prefix", "http://127.0.0.1:8080", "tok-123-long-enough", "application/json", http.StatusUnauthorized},
+		{"text/plain", "http://127.0.0.1:8080", "Bearer tok-123-long-enough", "text/plain", http.StatusUnsupportedMediaType},
+		{"valid request", "http://127.0.0.1:8080", "Bearer tok-123-long-enough", "application/json", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()

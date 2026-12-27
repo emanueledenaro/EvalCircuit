@@ -266,7 +266,7 @@ func TestE2E_MCPStdioAndHardenedServeWithBaselineDiff(t *testing.T) {
 	addr := ReserveLoopbackAddr(t)
 	uiDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<!doctype html><title>EC</title>"), 0600)
-	serveProc := StartCLI(t, CLIOptions{Env: map[string]string{"DASH_TOKEN": "e2e-bearer-tok"}},
+	serveProc := StartCLI(t, CLIOptions{Env: map[string]string{"DASH_TOKEN": "e2e-bearer-token-long"}},
 		"serve", "--listen", addr, "--ui", uiDir, "--auth-token-env", "DASH_TOKEN")
 	defer serveProc.Kill()
 
@@ -286,7 +286,7 @@ func TestE2E_MCPStdioAndHardenedServeWithBaselineDiff(t *testing.T) {
 	badReq, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/api/run", bytes.NewBufferString(reqBody))
 	badReq.Header.Set("Origin", "http://"+addr)
 	badReq.Header.Set("Content-Type", "application/json")
-	badReq.Header.Set("Authorization", "e2e-bearer-tok")
+	badReq.Header.Set("Authorization", "e2e-bearer-token-long")
 	badResp, err := client.Do(badReq)
 	if err != nil || badResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without Bearer prefix, got resp=%v err=%v", badResp, err)
@@ -297,7 +297,7 @@ func TestE2E_MCPStdioAndHardenedServeWithBaselineDiff(t *testing.T) {
 	goodReq, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/api/run", bytes.NewBufferString(reqBody))
 	goodReq.Header.Set("Origin", "http://"+addr)
 	goodReq.Header.Set("Content-Type", "application/json")
-	goodReq.Header.Set("Authorization", "Bearer e2e-bearer-tok")
+	goodReq.Header.Set("Authorization", "Bearer e2e-bearer-token-long")
 	goodResp, err := client.Do(goodReq)
 	if err != nil || goodResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with Bearer token, got resp=%v err=%v", goodResp, err)
@@ -313,7 +313,7 @@ func TestE2E_MCPStdioAndHardenedServeWithBaselineDiff(t *testing.T) {
 	diffReq, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/api/run", bytes.NewBufferString(diffBody))
 	diffReq.Header.Set("Origin", "http://"+addr)
 	diffReq.Header.Set("Content-Type", "application/json")
-	diffReq.Header.Set("Authorization", "Bearer e2e-bearer-tok")
+	diffReq.Header.Set("Authorization", "Bearer e2e-bearer-token-long")
 	diffResp, err := client.Do(diffReq)
 	if err != nil || diffResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with baseline diff, got resp=%v err=%v", diffResp, err)

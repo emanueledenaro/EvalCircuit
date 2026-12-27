@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildHandoffCommand, detectDatasetWarnings, EvalCase, Suite } from './types';
+import { buildHandoffCommand, detectDatasetWarnings, EvalCase, Suite, unsafeInTerminal } from './types';
 
 function makeBaseSuite(overrides: Partial<Suite> = {}): Suite {
   return {
@@ -147,5 +147,27 @@ describe('buildHandoffCommand', () => {
     expect(cmd).toContain('--bind-key STAGING_TOKEN@staging.acme.test=<ENV_VAR>');
     expect(cmd).toContain('--reviews reviews.json');
     expect(cmd).not.toContain('--allow-official-anthropic');
+  });
+});
+
+describe('unsafeInTerminal', () => {
+  const suite = (variant: object, judge?: object) =>
+    ({ variants: [{ id: 'v', provider: 'openai', ...variant }], judge, graders: [], cases: [] }) as unknown as Suite;
+
+  it('finds values that would run a command in a terminal', () => {
+    for (const key_env of ['K;touch x', 'K$(id)', 'K`id`', 'K\nid', 'K id', "K'"]) {
+      expect(unsafeInTerminal(suite({ key_env })), key_env).toBe(key_env);
+      expect(unsafeInTerminal(suite({}, { id: 'j', provider: 'openai', key_env })), key_env).toBe(key_env);
+    }
+    expect(unsafeInTerminal(suite({ id: '$(id)' }))).toBe('$(id)');
+    expect(unsafeInTerminal(suite({ endpoint: 'https://a.example;id/v1' }))).toBe('https://a.example;id/v1');
+  });
+
+  it('accepts ordinary names and addresses', () => {
+    expect(
+      unsafeInTerminal(suite({ key_env: 'SVC_KEY.v2-a', endpoint: 'https://a.example:8443/v1?x=1;y' })),
+    ).toBeNull();
+    expect(unsafeInTerminal(suite({ endpoint: 'http://[::1]:8080/' }))).toBeNull();
+    expect(unsafeInTerminal(suite({}))).toBeNull();
   });
 });
