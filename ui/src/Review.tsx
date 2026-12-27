@@ -1,41 +1,415 @@
-import {useState} from 'react';
-type Item={id:string;domanda:string;documenti:string[];risposta:string;verdetto_umano:string|null;note_umane:string;verdetto_proposto:string;motivazione:string};
-type ReviewData={casi:Item[]};
-const initial=(window as Window & {calibration?:ReviewData}).calibration;
-export function Review({save}:{save:(name:string,value:unknown)=>void}){
- const [data,setData]=useState(initial);
- const [index,setIndex]=useState(0);
- const [error,setError]=useState('');
- const c=data?.casi[index];
- const count=data?.casi.filter(x=>x.verdetto_umano).length;
- function update(patch:Partial<Item>){
-   if(data)setData({...data,casi:data.casi.map((x,i)=>i===index?{...x,...patch}:x)});
- }
- return <>
- <div className="card">
- <div className="row"><h2>Calibrazione italiana</h2>
- <button disabled={!data} onClick={()=>save('calibrazione-revisione-umana.json',data)}>Salva revisione</button></div>
- <p className="muted">Valuta la risposta usando solo i documenti. Salva il file prima di chiudere la pagina.</p>
- {data&&c&&<>
- <div className="row"><label>Scegli caso <select value={index} onChange={e=>setIndex(+e.target.value)}>{data.casi.map((x,i)=><option key={i} value={i}>{x.id}{x.verdetto_umano?' ✓':''}</option>)}</select></label>
- <span>{count} di {data.casi.length} valutati</span></div>
- <div className="bar"><i style={{width:100*(count||0)/data.casi.length+'%'}}/></div>
- <h3>{c.domanda}</h3>
- <div className="item-card">{c.documenti.map((d,i)=><p key={i}>{d}</p>)}</div>
- <h3>Risposta da valutare</h3><p>{c.risposta}</p>
- <div className="actions">{['correct','incorrect',null].map((v,i)=><button key={i} aria-pressed={c.verdetto_umano===v} onClick={()=>update({verdetto_umano:v})}>{['Corretta','Errata','Da rivedere'][i]}</button>)}</div>
- <label className="field">Note<textarea value={c.note_umane||''} onChange={e=>update({note_umane:e.target.value})}/></label>
- {c.verdetto_umano&&<details key={index}><summary>Confronta con la proposta di Claude</summary><p>{c.verdetto_proposto} · {c.motivazione}</p></details>}
- <footer><button disabled={!index} onClick={()=>setIndex(index-1)}>Precedente</button>
- <button className="primary" disabled={index>=data.casi.length-1} onClick={()=>setIndex(index+1)}>Caso successivo →</button></footer>
- </>}
- </div>
- <details className="card" open={!data}><summary>Riprendi da un file di calibrazione</summary><p>Il caricamento sostituisce le risposte in memoria. Salva prima la revisione.</p>
- <input type="file" accept=".json" onChange={async e=>{
- const f=e.target.files?.[0];if(!f)return;
- try{const x=JSON.parse(await f.text());
- if(!Array.isArray(x.casi)||!x.casi.length||!x.casi.every((r:Item)=>r.id.startsWith('cal-')&&Array.isArray(r.documenti)&&typeof r.domanda==='string'&&typeof r.risposta==='string'))throw Error();
- setData(x);setIndex(0);setError('')}catch{setError('Serve il file di revisione umana della calibrazione.')}
- }}/><p role="status">{error}</p></details>
- </>
+import { useEffect, useState } from 'react';
+import { t } from './i18n';
+import { Report } from './types';
+import { buildLabels, gradersIn, HumanVerdict, LabelExport, parseReviewFile, ReviewFile } from './reviews';
+import { plural } from './results';
+import { downloadJSON, Empty, FileButton, Icon } from './ui';
+
+type Props = { active: boolean; onDirty: (dirty: boolean) => void };
+
+export function Review({ active, onDirty }: Props) {
+  const [data, setData] = useState<ReviewFile | null>(null);
+  const [index, setIndex] = useState(0);
+  const [error, setError] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [saved, setSaved] = useState(false);
+  // The last screen, shown once every case has a verdict.
+  const [atEnd, setAtEnd] = useState(false);
+
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+
+  const cases = data?.casi || [];
+  const current = cases[index];
+  const done = cases.filter((c) => c.verdetto_umano).length;
+
+  const update = (patch: { verdetto_umano?: HumanVerdict; note_umane?: string }) => {
+    if (!data) return;
+    setData({ ...data, casi: cases.map((c, i) => (i === index ? { ...c, ...patch } : c)) });
+    setDirty(true);
+    setSaved(false);
+  };
+  const move = (to: number) => setIndex(Math.max(0, Math.min(cases.length - 1, to)));
+  /** The next case without a verdict, wrapping around. -1 when everything is done. */
+  const nextOpen = () => {
+    for (let step = 1; step <= cases.length; step++) {
+      const i = (index + step) % cases.length;
+      if (!cases[i].verdetto_umano) return i;
+    }
+    return -1;
+  };
+
+  useEffect(() => {
+    if (!active || !data || atEnd) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.ctrlKey || e.metaKey || e.altKey || el.closest('input, textarea, select')) return;
+      if (e.key === '1') update({ verdetto_umano: 'correct' });
+      else if (e.key === '2') update({ verdetto_umano: 'incorrect' });
+      else if (e.key === 'ArrowRight') move(index + 1);
+      else if (e.key === 'ArrowLeft') move(index - 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const open = async (file: File) => {
+    if (
+      dirty &&
+      !window.confirm(
+        t(
+          'Hai voti non salvati. Aprendo un altro file li perdi. Continuare?',
+          'You have unsaved verdicts. Opening another file loses them. Continue?',
+        ),
+      )
+    ) {
+      return;
+    }
+    try {
+      const next = parseReviewFile(await file.text());
+      setData(next);
+      const first = next.casi.findIndex((c) => !c.verdetto_umano);
+      setIndex(first < 0 ? 0 : first);
+      setAtEnd(first < 0);
+      setDirty(false);
+      setSaved(false);
+      setError('');
+    } catch {
+      setError(
+        t(
+          `"${file.name}" non è un file di revisione. Scegli quello che finisce con "revisione-umana.json".`,
+          `"${file.name}" is not a review file. Choose the one ending in "revisione-umana.json".`,
+        ),
+      );
+    }
+  };
+
+  const save = () => {
+    downloadJSON(`${data?.dataset || 'casi'}-revisione-umana.json`, data);
+    setDirty(false);
+    setSaved(true);
+  };
+
+  if (!data || !current) {
+    return (
+      <>
+        <div className="top">
+          <div>
+            <h1>{t('Revisione umana', 'Human review')}</h1>
+            <p className="lead">
+              {t(
+                'Decidi tu se ogni risposta è giusta. Serve a scoprire quanto sbaglia un giudice AI.',
+                'You decide whether each answer is right. It shows how often an AI judge is wrong.',
+              )}
+            </p>
+          </div>
+        </div>
+        <Empty
+          title={t('Apri i casi da valutare', 'Open the cases to review')}
+          actions={<FileButton primary label={t('Apri file di revisione', 'Open review file')} onFile={open} />}
+        >
+          {t(
+            'Vedrai una domanda, i documenti e una risposta alla volta. Il nome del file finisce con revisione-umana.json e resta sul tuo computer.',
+            'You will see one question, its documents and one answer at a time. The file name ends in revisione-umana.json and stays on your computer.',
+          )}
+        </Empty>
+        {error && (
+          <p role="alert" className="fail">
+            {error}
+          </p>
+        )}
+      </>
+    );
+  }
+
+  const complete = done === cases.length;
+  const progress = (
+    <div
+      className="progress"
+      role="progressbar"
+      aria-label={t('Casi valutati', 'Cases reviewed')}
+      aria-valuemin={0}
+      aria-valuemax={cases.length}
+      aria-valuenow={done}
+    >
+      <i style={{ width: `${(100 * done) / cases.length}%` }} />
+    </div>
+  );
+  const counter = t(`${done} di ${cases.length} valutati`, `${done} of ${cases.length} reviewed`);
+
+  if (complete && atEnd) {
+    return (
+      <>
+        <div className="top">
+          <div>
+            <h1>{t('Revisione umana', 'Human review')}</h1>
+            <p className="lead">{counter}</p>
+          </div>
+          <div className="actions">
+            <FileButton label={t('Apri altro file', 'Open another file')} onFile={open} />
+            <button onClick={() => setAtEnd(false)}>{t('Rivedi i voti', 'Check your verdicts')}</button>
+          </div>
+        </div>
+        {error && (
+          <p role="alert" className="fail">
+            {error}
+          </p>
+        )}
+        {progress}
+        <section className="panel row finish">
+          <div role="status">
+            <h2>{t(`Hai valutato tutti i ${cases.length} casi`, `You reviewed all ${cases.length} cases`)}</h2>
+            {dirty ? (
+              <p className="muted">
+                {t(
+                  'I voti non sono ancora salvati. Se chiudi la pagina li perdi.',
+                  'Your verdicts are not saved yet. Closing the page loses them.',
+                )}
+              </p>
+            ) : (
+              <p className="pass">
+                {saved
+                  ? t('Voti salvati sul tuo computer.', 'Verdicts saved on your computer.')
+                  : t('I voti sono già nel file che hai aperto.', 'The verdicts are already in the file you opened.')}
+              </p>
+            )}
+          </div>
+          {dirty && (
+            <button className="primary" onClick={save}>
+              <Icon name="down" />
+              {t('Salva voti', 'Save verdicts')}
+            </button>
+          )}
+        </section>
+        <Export data={data} done={done} />
+      </>
+    );
+  }
+
+  const following = nextOpen();
+  return (
+    <>
+      <div className="top">
+        <div>
+          <h1>{t('Revisione umana', 'Human review')}</h1>
+          <p className="lead" aria-live="polite">
+            {counter}
+          </p>
+        </div>
+        <div className="actions">
+          <FileButton label={t('Apri altro file', 'Open another file')} onFile={open} />
+          <button onClick={save}>
+            <Icon name="down" />
+            <span aria-live="polite">{saved ? t('Voti salvati', 'Saved') : t('Salva voti', 'Save verdicts')}</span>
+            {dirty && <span className="dot" />}
+          </button>
+        </div>
+      </div>
+      {error && (
+        <p role="alert" className="fail">
+          {error}
+        </p>
+      )}
+
+      {progress}
+
+      <section className="panel judge">
+        <div>
+          <p className="muted">{t('Domanda', 'Question')}</p>
+          <h2>{current.domanda}</h2>
+          <p className="muted">{t('Risposta da valutare', 'Answer to review')}</p>
+          <p className="answer">{current.risposta}</p>
+        </div>
+        <div>
+          <p className="muted">{t('Cosa dicono i documenti', 'What the documents say')}</p>
+          {current.documenti.map((d, i) => (
+            <p key={i}>{d}</p>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <div className="head">
+          <h2 id="ask">
+            {t(
+              'La risposta è giusta, guardando solo i documenti?',
+              'Is the answer right, looking only at the documents?',
+            )}
+          </h2>
+        </div>
+        <div className="vote" role="group" aria-labelledby="ask">
+          <button
+            className="yes"
+            aria-pressed={current.verdetto_umano === 'correct'}
+            onClick={() => update({ verdetto_umano: 'correct' })}
+          >
+            {t('Giusta', 'Right')} <kbd>1</kbd>
+          </button>
+          <button
+            className="no"
+            aria-pressed={current.verdetto_umano === 'incorrect'}
+            onClick={() => update({ verdetto_umano: 'incorrect' })}
+          >
+            {t('Sbagliata', 'Wrong')} <kbd>2</kbd>
+          </button>
+        </div>
+        {current.verdetto_umano && current.verdetto_proposto && (
+          <p className="proposal" role="status">
+            <strong>
+              {current.verdetto_proposto === current.verdetto_umano
+                ? t("Anche Claude l'ha giudicata", 'Claude agrees: it is')
+                : t("Claude invece l'ha giudicata", 'Claude disagrees: it called it')}{' '}
+              {current.verdetto_proposto === 'correct' ? t('giusta', 'right') : t('sbagliata', 'wrong')}.
+            </strong>{' '}
+            {current.motivazione}
+            {current.caso_limite &&
+              ` ${t('È un caso dubbio: due persone potrebbero non essere d’accordo.', 'This one is debatable: two people could disagree.')}`}
+          </p>
+        )}
+        <div className="pager">
+          <button disabled={index === 0} onClick={() => move(index - 1)}>
+            {t('Precedente', 'Previous')}
+          </button>
+          <label>
+            {t('Caso', 'Case')}{' '}
+            <select value={index} onChange={(e) => move(Number(e.target.value))}>
+              {cases.map((c, i) => (
+                <option key={c.id} value={i}>
+                  {t(`${i + 1} di ${cases.length}`, `${i + 1} of ${cases.length}`)}
+                  {c.verdetto_umano ? t(', valutato', ', reviewed') : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          {following >= 0 ? (
+            <button className="primary" disabled={!current.verdetto_umano} onClick={() => move(following)}>
+              {t('Prossimo caso', 'Next case')}
+            </button>
+          ) : (
+            <button className="primary" onClick={() => setAtEnd(true)}>
+              {t('Concludi', 'Finish')}
+            </button>
+          )}
+        </div>
+        <label className="field">
+          {t('Nota facoltativa', 'Optional note')}
+          <textarea
+            rows={2}
+            value={current.note_umane || ''}
+            onChange={(e) => update({ note_umane: e.target.value })}
+          />
+        </label>
+      </section>
+
+      <Export data={data} done={done} />
+    </>
+  );
+}
+
+function Export({ data, done }: { data: ReviewFile; done: number }) {
+  const [report, setReport] = useState<Report | null>(null);
+  const [grader, setGrader] = useState('');
+  const [result, setResult] = useState<LabelExport | null>(null);
+  const [error, setError] = useState('');
+  const graders = report ? gradersIn(report) : [];
+  const ready = result ? Object.keys(result.labels).length : 0;
+
+  useEffect(() => {
+    let live = true;
+    setResult(null);
+    if (report && grader) {
+      buildLabels(data.casi, report, grader)
+        .then((r) => live && setResult(r))
+        .catch(
+          () =>
+            live &&
+            setError(
+              t(
+                'Questo browser non può controllare le risposte. Apri il pannello da 127.0.0.1 o in HTTPS.',
+                'This browser cannot check the answers. Open the panel from 127.0.0.1 or over HTTPS.',
+              ),
+            ),
+        );
+    }
+    return () => {
+      live = false;
+    };
+  }, [data, report, grader]);
+
+  const open = async (file: File) => {
+    setError('');
+    try {
+      const next = JSON.parse(await file.text()) as Report;
+      const names = gradersIn(next);
+      if (names.length === 0) throw new Error('no graders');
+      setReport(next);
+      setGrader(names.length === 1 ? names[0] : '');
+    } catch {
+      setReport(null);
+      setGrader('');
+      setError(
+        t(
+          `"${file.name}" non è un report con i verdetti di un giudice.`,
+          `"${file.name}" is not a report with the verdicts of a judge.`,
+        ),
+      );
+    }
+  };
+
+  return (
+    <section className="panel">
+      <h2>{t('Confronta i tuoi voti con il giudice AI', 'Compare your verdicts with the AI judge')}</h2>
+      <p className="muted">
+        {t(
+          'Apri il report creato con il giudice AI. EvalCircuit prepara il file per il comando calibrate e include solo le risposte identiche a quelle che hai letto.',
+          'Open the report created with the AI judge. EvalCircuit prepares the file for the calibrate command and includes only the answers identical to those you read.',
+        )}
+      </p>
+      <div className="actions">
+        <FileButton
+          label={report ? t('Cambia report', 'Change report') : t('Apri report del giudice', 'Open the judge report')}
+          onFile={open}
+        />
+        {graders.length > 1 && (
+          <label className="field">
+            {t('Giudice', 'Judge')}
+            <select value={grader} onChange={(e) => setGrader(e.target.value)}>
+              <option value="">{t('Scegli', 'Choose')}</option>
+              {graders.map((g) => (
+                <option key={g}>{g}</option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="fail">
+          {error}
+        </p>
+      )}
+      {result && (
+        <>
+          <p role="status">
+            <strong>
+              {t(plural(ready, 'voto pronto', 'voti pronti'), plural(ready, 'verdict ready', 'verdicts ready'))}.
+            </strong>
+            {result.unreviewed > 0 &&
+              ` ${t(
+                `${plural(result.unreviewed, 'risposta', 'risposte')} senza il tuo voto.`,
+                `${plural(result.unreviewed, 'answer', 'answers')} without your verdict.`,
+              )}`}
+            {result.changed > 0 &&
+              ` ${t(
+                `Non incluse perché diverse da quelle che hai letto: ${result.changed}.`,
+                `Left out because they differ from the ones you read: ${result.changed}.`,
+              )}`}
+            {done === 0 && ` ${t('Vota almeno un caso.', 'Review at least one case.')}`}
+          </p>
+          <button disabled={ready === 0} onClick={() => downloadJSON('reviews.json', result.labels)}>
+            <Icon name="down" />
+            {t('Scarica voti per calibrate', 'Download verdicts for calibrate')}
+          </button>
+        </>
+      )}
+    </section>
+  );
 }

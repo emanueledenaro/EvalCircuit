@@ -471,7 +471,7 @@ func buildProvenance(variants []Variant, trials []Trial, isBatch bool) *Provenan
 		}
 	}
 	p := &Provenance{
-		EvalCircuitVersion: "0.3.0",
+		EvalCircuitVersion: "0.3.1",
 		VCSRevision:        rev,
 		GoVersion:          runtime.Version(),
 		ExecutionMode:      mode,

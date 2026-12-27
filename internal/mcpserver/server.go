@@ -113,7 +113,7 @@ func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
 // prompt templates, and schema resources. Agents cannot run paid network calls, read host
 // secrets, or self-approve production releases.
 func BuildServer() *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "evalcircuit", Version: "0.3.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "evalcircuit", Version: "0.3.1"}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "eval_blueprint",

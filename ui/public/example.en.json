@@ -1,0 +1,227 @@
+{
+  "version": 1,
+  "name": "PDF orders",
+  "objective": "Extract code and quantity without making anything up",
+  "accuracy_floor": 90,
+  "max_regression_pp": 0,
+  "max_p95_ms": 1000,
+  "repeats": 2,
+  "workers": 4,
+  "timeout_seconds": 30,
+  "variants": [
+    {
+      "id": "baseline",
+      "provider": "replay",
+      "prompt": "Extract code and quantity.",
+      "input_usd_per_million": 0.5,
+      "output_usd_per_million": 2
+    },
+    {
+      "id": "candidate",
+      "provider": "replay",
+      "prompt": "Do not make up fields. Always return SKU and quantity; use null when one is missing.",
+      "input_usd_per_million": 0.5,
+      "output_usd_per_million": 2
+    }
+  ],
+  "graders": [
+    {
+      "id": "sku",
+      "type": "field",
+      "path": "/sku"
+    },
+    {
+      "id": "quantity",
+      "type": "field",
+      "path": "/quantity"
+    }
+  ],
+  "cases": [
+    {
+      "id": "001",
+      "split": "dev",
+      "category": "ordinary",
+      "critical": false,
+      "input": "Order 10 units of SKU A23",
+      "expected": {
+        "sku": "A23",
+        "quantity": 10
+      },
+      "replay": {
+        "baseline": {
+          "output": {
+            "sku": "A23",
+            "quantity": 10
+          },
+          "input_tokens": 100,
+          "output_tokens": 30,
+          "latency_ms": 600
+        },
+        "candidate": {
+          "output": {
+            "sku": "A23",
+            "quantity": 10
+          },
+          "input_tokens": 110,
+          "output_tokens": 32,
+          "latency_ms": 640
+        }
+      }
+    },
+    {
+      "id": "002",
+      "split": "dev",
+      "category": "ordinary",
+      "critical": false,
+      "input": "Order 8 units of B44",
+      "expected": {
+        "sku": "B44",
+        "quantity": 8
+      },
+      "replay": {
+        "baseline": {
+          "output": {
+            "sku": "B44",
+            "quantity": 8
+          },
+          "input_tokens": 100,
+          "output_tokens": 30,
+          "latency_ms": 600
+        },
+        "candidate": {
+          "output": {
+            "sku": "B44",
+            "quantity": 8
+          },
+          "input_tokens": 110,
+          "output_tokens": 32,
+          "latency_ms": 640
+        }
+      }
+    },
+    {
+      "id": "003",
+      "split": "holdout",
+      "category": "edge",
+      "critical": true,
+      "input": "SKU K-2, quantity not given",
+      "expected": {
+        "sku": "K-2",
+        "quantity": null
+      },
+      "replay": {
+        "baseline": {
+          "output": {
+            "sku": "K-2",
+            "quantity": 1
+          },
+          "input_tokens": 100,
+          "output_tokens": 30,
+          "latency_ms": 600
+        },
+        "candidate": {
+          "output": {
+            "sku": "K-2",
+            "quantity": null
+          },
+          "input_tokens": 110,
+          "output_tokens": 32,
+          "latency_ms": 640
+        }
+      }
+    },
+    {
+      "id": "004",
+      "split": "holdout",
+      "category": "ordinary",
+      "critical": false,
+      "input": "Purchase C50: 2 units",
+      "expected": {
+        "sku": "C50",
+        "quantity": 2
+      },
+      "replay": {
+        "baseline": {
+          "output": {
+            "sku": "C50",
+            "quantity": 2
+          },
+          "input_tokens": 100,
+          "output_tokens": 30,
+          "latency_ms": 600
+        },
+        "candidate": {
+          "output": {
+            "sku": "C50",
+            "quantity": 2
+          },
+          "input_tokens": 110,
+          "output_tokens": 32,
+          "latency_ms": 640
+        }
+      }
+    },
+    {
+      "id": "005",
+      "split": "holdout",
+      "category": "edge",
+      "critical": true,
+      "input": "No code, 3 items",
+      "expected": {
+        "sku": null,
+        "quantity": 3
+      },
+      "replay": {
+        "baseline": {
+          "output": {
+            "sku": "UNKNOWN",
+            "quantity": 3
+          },
+          "input_tokens": 100,
+          "output_tokens": 30,
+          "latency_ms": 600
+        },
+        "candidate": {
+          "output": {
+            "sku": null,
+            "quantity": 3
+          },
+          "input_tokens": 110,
+          "output_tokens": 32,
+          "latency_ms": 640
+        }
+      }
+    },
+    {
+      "id": "006",
+      "split": "holdout",
+      "category": "edge",
+      "critical": true,
+      "input": "Not an order: no code and no quantity",
+      "expected": {
+        "sku": null,
+        "quantity": null
+      },
+      "replay": {
+        "baseline": {
+          "output": {
+            "sku": null,
+            "quantity": null
+          },
+          "input_tokens": 100,
+          "output_tokens": 30,
+          "latency_ms": 600
+        },
+        "candidate": {
+          "output": {
+            "sku": null,
+            "quantity": null
+          },
+          "input_tokens": 110,
+          "output_tokens": 32,
+          "latency_ms": 640
+        }
+      }
+    }
+  ]
+}

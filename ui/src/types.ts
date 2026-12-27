@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 export type Message = {
   role: 'user' | 'assistant' | 'system' | string;
   content: string;
@@ -132,6 +134,8 @@ export type Trial = {
   error?: string;
   error_kind?: string;
   output_hash?: string;
+  /** Present only in reports made with --include-data. */
+  output?: unknown;
   tool_call_count?: number;
   tool_calls?: ToolCall[];
   model_resolved?: string;
@@ -182,7 +186,8 @@ export type Report = {
   trials: Trial[];
 };
 
-export function detectDatasetWarnings(cases: EvalCase[], repeats: number, variants: Variant[]): string[] {
+/** Problems that make a result less reliable. `needed` is how many holdout cases can prove the accuracy floor. */
+export function detectDatasetWarnings(cases: EvalCase[], repeats: number, variants: Variant[], needed = 20): string[] {
   const warnings: string[] = [];
   const normalizeText = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
   const caseFingerprint = (c: EvalCase) => {
@@ -202,18 +207,43 @@ export function detectDatasetWarnings(cases: EvalCase[], repeats: number, varian
   const holdoutCases = cases.filter((c) => c.split === 'holdout');
   const leakage = holdoutCases.filter((c) => devInputs.has(caseFingerprint(c)));
   if (leakage.length > 0) {
-    warnings.push(`Contaminazione dev/holdout rilevata su ${leakage.length} casi (${leakage.map((c) => c.id).join(', ')}).`);
+    warnings.push(
+      leakage.length === 1
+        ? t(
+            `Il caso ${leakage[0].id} è sia in Sviluppo sia in Verifica. Cambiane uno, altrimenti il risultato è falsato.`,
+            `Case ${leakage[0].id} is in both Development and Holdout. Change one, or the result will be skewed.`,
+          )
+        : t(
+            `Questi casi sono sia in Sviluppo sia in Verifica: ${leakage.map((c) => c.id).join(', ')}. Cambiali, altrimenti il risultato è falsato.`,
+            `These cases are in both Development and Holdout: ${leakage.map((c) => c.id).join(', ')}. Change them, or the result will be skewed.`,
+          ),
+    );
   }
   const devCrit = cases.filter((c) => c.split === 'dev' && c.critical).length;
   const holdCrit = holdoutCases.filter((c) => c.critical).length;
   if (holdoutCases.length > 0 && holdCrit === 0 && devCrit > 0) {
-    warnings.push(`Attenzione: ${devCrit} casi critici presenti solo in dev e nessuno in holdout.`);
+    warnings.push(
+      t(
+        'I casi critici sono solo in Sviluppo. Mettine almeno uno in Verifica.',
+        'Critical cases are only in Development. Put at least one in Holdout.',
+      ),
+    );
   }
-  if (holdoutCases.length > 0 && holdoutCases.length < 20) {
-    warnings.push(`Holdout piccolo (${holdoutCases.length} casi): gli intervalli di confidenza al 95% saranno ampi.`);
+  if (holdoutCases.length > 0 && holdoutCases.length < needed) {
+    warnings.push(
+      t(
+        `Hai solo ${holdoutCases.length} ${holdoutCases.length === 1 ? 'caso' : 'casi'} di Verifica: il risultato sarà poco preciso. Per dimostrare la soglia richiesta ne servono almeno ${needed}.`,
+        `You only have ${holdoutCases.length} Holdout ${holdoutCases.length === 1 ? 'case' : 'cases'}: the result will be imprecise. Proving the required score takes at least ${needed}.`,
+      ),
+    );
   }
   if (repeats > 1 && variants.some((v) => v.provider === 'replay')) {
-    warnings.push(`Ripetizioni=${repeats} su varianti replay: gli output statici non sono osservazioni indipendenti.`);
+    warnings.push(
+      t(
+        `Le risposte registrate sono sempre uguali: ripeterle ${repeats} volte non rende il risultato più sicuro.`,
+        `Recorded answers never change: repeating them ${repeats} times does not make the result any safer.`,
+      ),
+    );
   }
   return warnings;
 }
@@ -227,9 +257,8 @@ function extractHost(endpoint?: string): string | null {
   }
 }
 
-export function buildHandoffCommand(suite: Suite): string {
-  const target = suite.variants[suite.variants.length - 1];
-  const variantID = target?.id || 'candidate';
+/** Flags the CLI needs to reach the models used by these variants and by the judge. */
+function networkFlags(suite: Suite, variants: Variant[]): string[] {
   const hosts = new Set<string>();
   const bindings: string[] = [];
   let officialAnthropic = false;
@@ -240,16 +269,16 @@ export function buildHandoffCommand(suite: Suite): string {
       const h = extractHost(v.endpoint);
       if (h) {
         hosts.add(h);
-        bindings.push(`--bind-key ${(v.key_env || 'ANTHROPIC_API_KEY')}@${h.toLowerCase()}=ANTHROPIC_API_KEY`);
+        bindings.push(`--bind-key ${v.key_env || 'ANTHROPIC_API_KEY'}@${h.toLowerCase()}=ANTHROPIC_API_KEY`);
       } else {
         officialAnthropic = true;
-        bindings.push(`--bind-key ${(v.key_env || 'ANTHROPIC_API_KEY')}@api.anthropic.com=ANTHROPIC_API_KEY`);
+        bindings.push(`--bind-key ${v.key_env || 'ANTHROPIC_API_KEY'}@api.anthropic.com=ANTHROPIC_API_KEY`);
       }
     } else if (v.provider === 'openai') {
       const h = extractHost(v.endpoint) || 'api.openai.com';
       hosts.add(h);
       if (v.key_env || h === 'api.openai.com') {
-        bindings.push(`--bind-key ${(v.key_env || 'OPENAI_API_KEY')}@${h.toLowerCase()}=OPENAI_API_KEY`);
+        bindings.push(`--bind-key ${v.key_env || 'OPENAI_API_KEY'}@${h.toLowerCase()}=OPENAI_API_KEY`);
       }
     } else if (v.provider === 'http') {
       const h = extractHost(v.endpoint);
@@ -260,7 +289,7 @@ export function buildHandoffCommand(suite: Suite): string {
     }
   };
 
-  inspectVariant(target);
+  variants.forEach(inspectVariant);
   const allGraders = [...suite.graders, ...suite.cases.flatMap((c) => c.graders || [])];
   if (allGraders.some((g) => g.type === 'judge')) {
     inspectVariant(suite.judge);
@@ -271,6 +300,29 @@ export function buildHandoffCommand(suite: Suite): string {
   for (const h of Array.from(hosts).sort()) extras.push(`--allow-host ${h}`);
   for (const b of Array.from(new Set(bindings)).sort()) extras.push(b);
   if (allGraders.some((g) => g.type === 'human')) extras.push('--reviews reviews.json');
+  return extras;
+}
+
+/** Everything the web interface cannot run by itself, ready to paste in a terminal. */
+export function buildRunCommand(suite: Suite, split: string): string {
+  return [
+    `evalcircuit run --config suite.json --split ${split}`,
+    '--allow-network',
+    ...networkFlags(suite, suite.variants),
+    '--max-budget-usd 1.00',
+    '--out report.json',
+  ].join(' \\\n  ');
+}
+
+/** Only recorded answers can be tested here. Models and AI judges need the CLI. */
+export function needsTerminal(suite: Suite): boolean {
+  return Boolean(suite.judge) || suite.variants.some((v) => v.provider !== 'replay');
+}
+
+export function buildHandoffCommand(suite: Suite): string {
+  const target = suite.variants[suite.variants.length - 1];
+  const variantID = target?.id || 'candidate';
+  const extras = networkFlags(suite, target ? [target] : []);
   const suffix = extras.length > 0 ? ' ' + extras.join(' ') : '';
   return [
     'evalcircuit run --config suite.json --split holdout \\',
