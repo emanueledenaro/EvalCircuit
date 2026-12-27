@@ -39,7 +39,7 @@ function requirements(suite: Suite, split: string): [string, string][] {
   }
   if (suite.max_p95_ms) {
     list.push([
-      t(`Entro ${number(suite.max_p95_ms)} ms`, `Within ${number(suite.max_p95_ms)} ms`),
+      t(`Entro ${number(suite.max_p95_ms)}\u00a0ms`, `Within ${number(suite.max_p95_ms)}\u00a0ms`),
       t('per il 95% delle risposte', 'for 95% of answers'),
     ]);
   }
@@ -63,7 +63,9 @@ function CaseTable({ cases, excluded }: { cases: EvalCase[]; excluded?: boolean 
     <div className={excluded ? 'rows excluded' : 'rows'}>
       {shown.map((c, i) => (
         <div className="caserow" key={`${c.id}-${i}`}>
-          <span className="id">{c.id}</span>
+          <span className="id" title={c.id}>
+            {c.id}
+          </span>
           <span className="question">{caseQuestion(c)}</span>
           <span className="split">{splitLabel(c.split)}</span>
           <span className={c.critical ? 'critical-tag' : 'split'}>

@@ -54,7 +54,8 @@ Version 0.3.1 includes a command line program, a local web interface and
 an MCP server. See the [list of releases](https://github.com/emanueledenaro/EvalCircuit/releases).
 The CLI can use saved responses, Anthropic, OpenAI-compatible chat endpoints
 or an HTTP service of your own. The web interface works
-offline, and so does the MCP server unless you allow it some models. Reports, run history and audit logs are ordinary files.
+offline, and so does the MCP server unless you allow it some models.
+Reports, run history and audit logs are ordinary files.
 
 The examples are synthetic. Their scores illustrate how the program
 works. They tell you nothing about the relative merits of the models

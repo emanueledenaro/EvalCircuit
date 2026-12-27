@@ -270,7 +270,7 @@ export function Review({ active, onDirty }: Props) {
             {t('Precedente', 'Previous')}
           </button>
           <label>
-            {t('Caso', 'Case')}{' '}
+            <span>{t('Caso', 'Case')}</span>
             <select value={index} onChange={(e) => move(Number(e.target.value))}>
               {cases.map((c, i) => (
                 <option key={c.id} value={i}>
